@@ -485,9 +485,11 @@ public class Backend {
 
     /**
      * 手机端直传一条拍摄记录：先传媒体，再写记录（ar-portrait 两步式）。
-     * 服务端负责 HEIC 转码与视频统一转 H.264。
+     * 服务端负责 HEIC 转码与视频统一转 H.264；作品默认名由服务端按
+     * {@code takenAtMs}（图片创建时间）生成，规则与 Web 端一致。
      */
-    public Upload uploadCapture(File image, String imageMime, File video, String videoMime) {
+    public Upload uploadCapture(File image, String imageMime, File video, String videoMime,
+                                long takenAtMs) {
         Upload up = new Upload();
         if (image == null || !image.exists() || image.length() == 0) {
             up.error = "照片文件为空";
@@ -525,9 +527,9 @@ public class Backend {
             }
             JSONObject body = new JSONObject();
             body.put("imageName", imageName);
-            // 默认名与 Web 端一致：上传时间 yyyy-MM-dd HH:mm:ss（本地时区）。
-            // 以前不带 title，服务端兜底成 UTC 时间；现在两端都显式给同一个格式。
-            body.put("title", defaultTitle());
+            // 作品默认名由服务端按图片创建时间生成：优先原图 EXIF，缺 EXIF 时用这里
+            // 上报的文件/相册时间。两端都不再自己拼 title。
+            if (takenAtMs > 0) body.put("takenAt", rfc3339(takenAtMs));
             Trace.log("Upload", "items body=" + body);
             if (videoName != null && !videoName.isEmpty()) body.put("videoName", videoName);
             String sha = cleanName(img.optString("sha256", ""));
@@ -586,10 +588,10 @@ public class Backend {
         }
     }
 
-    /** 统一的作品默认名：上传时间 yyyy-MM-dd HH:mm:ss（本地时区，与 Web 端 now_title() 一致） */
-    private static String defaultTitle() {
-        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
-                .format(new java.util.Date());
+    /** 毫秒时间戳 → 带本地时区偏移的 RFC3339，例如 2026-05-06T22:27:50+08:00 */
+    private static String rfc3339(long ms) {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX",
+                java.util.Locale.US).format(new java.util.Date(ms));
     }
 
     /**
