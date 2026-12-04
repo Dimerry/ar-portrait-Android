@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="album" path="album/" />
+    <cache-path name="shots" path="shots/" />
+    <cache-path name="clips" path="clips/" />
+    <cache-path name="upload" path="upload/" />
+    <cache-path name="update" path="update/" />
+    <files-path name="targets" path="targets/" />
+    <!-- 1.0.31 起相册/目标图缓存从 cache 迁到 files，FileProvider 必须同步声明 -->
+    <files-path name="album_files" path="album/" />
+    <files-path name="cloud_files" path="cloud/" />
+    <files-path name="videos_files" path="videos/" />
+    <files-path name="captures" path="captures/" />
+    <files-path name="saved_clips" path="clips/" />
+</paths>

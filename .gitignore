@@ -1,0 +1,27 @@
+# build outputs
+/build/
+/app/build/
+/.gradle/
+*.apk
+*.aab
+*.idsig
+
+# signing material (never commit)
+/keystore/
+*.jks
+*.keystore
+keystore.properties
+
+# local machine config
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# misc
+/temp/
+*.log
+
+# 离线基准的本地产物（jar 用 bench/setup.sh 下载）
+/bench/lib/
+/bench/build/
