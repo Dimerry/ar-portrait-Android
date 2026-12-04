@@ -145,27 +145,6 @@ public class MainActivity extends ComponentActivity {
     private int insetBottom = 0;
     private final List<TextView> zoomChips = new ArrayList<>();
 
-    // ---- 专业模式 ----
-    /** 专业模式：显示焦距弧条 + WB/ISO/快门/EV 四项手动参数 */
-    private boolean proMode;
-    private TextView proBtn;
-    private FocusArcView focusArc;
-    private LinearLayout proColumn;
-    /** 展开后的无级滑杆（在参数列下方，横向） */
-    private LinearLayout proBar;
-    /** 白平衡的第二根条（红绿微调），只有 WB 展开时才出现 */
-    private LinearLayout proBar2;
-    /** 竖排参数里正在展开的那一项：wb / iso / shutter / ev，null = 收起 */
-    private String proExpanded;
-    private final ProCamera proCamera = new ProCamera();
-    private Integer proIso;
-    private Long proShutterNs;
-    private Integer proWbKelvin;
-    /** 白平衡红绿微调：正 = 品红，负 = 绿 */
-    private int proTint;
-    private float proEv;
-    private static final int PRO_BLUE = Color.parseColor("#2F6BFF");
-
     // ---- 状态 ----
     private TargetStore store;
     private int currentIdx = -1;
@@ -587,7 +566,6 @@ public class MainActivity extends ComponentActivity {
             }
         }
         currentFilter = filterStore.byId(sp.getString(K_FILTER, FilterStore.ID_NONE));
-        if (proBtn != null) applyProModeUi();
         captureMotion = sp.getBoolean(SettingsActivity.K_HEIF, false);
         // 设置里关掉动态照片：正在跑的预录要立刻停，别白白录着占资源
         if (!captureMotion) stopRingDiscard();
@@ -792,10 +770,6 @@ public class MainActivity extends ComponentActivity {
                 setExpanded(null);
             }
             if (e.getAction() == MotionEvent.ACTION_UP && cameraControl != null) {
-                if (proMode) {
-                    if (focusArc != null) focusArc.resetToAuto();
-                    proCamera.setFocus(null);
-                }
                 try {
                     cameraControl.startFocusAndMetering(new FocusMeteringAction.Builder(
                             previewView.getMeteringPointFactory().createPoint(e.getX(), e.getY()),
@@ -858,38 +832,7 @@ public class MainActivity extends ComponentActivity {
         zLp.bottomMargin = dpH(12);
         previewBox.addView(zoomBadge, zLp);
 
-        // 专业模式：取景框右侧竖排参数，贴着画面右边自上而下，字体统一顺时针转 90°
-        proColumn = new LinearLayout(this);
-        proColumn.setOrientation(LinearLayout.VERTICAL);
-        proColumn.setGravity(Gravity.CENTER_HORIZONTAL);
-        proColumn.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pcolLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pcolLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        pcolLp.rightMargin = dpH(10);
-        previewBox.addView(proColumn, pcolLp);
         previewBox.setClipChildren(false);
-
-        // 滑杆沿着「横持视角的下方」摆：屏幕上是参数列左侧的一条竖条
-        proBar = new LinearLayout(this);
-        proBar.setOrientation(LinearLayout.VERTICAL);
-        proBar.setGravity(Gravity.CENTER_HORIZONTAL);
-        proBar.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pbarLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pbarLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        pbarLp.rightMargin = dpH(48);
-        previewBox.addView(proBar, pbarLp);
-
-        proBar2 = new LinearLayout(this);
-        proBar2.setOrientation(LinearLayout.VERTICAL);
-        proBar2.setGravity(Gravity.CENTER_HORIZONTAL);
-        proBar2.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pbar2Lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pbar2Lp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        pbar2Lp.rightMargin = dpH(88);
-        previewBox.addView(proBar2, pbar2Lp);
 
         // 调试面板（浮在取景框顶部）
         metricRow = new LinearLayout(this);
@@ -975,21 +918,6 @@ public class MainActivity extends ComponentActivity {
         collapsedBar.addView(filterBtn, clp1);
         collapsedBar.addView(ratioBtn, new LinearLayout.LayoutParams(clp1));
         collapsedBar.addView(zoomBtn, new LinearLayout.LayoutParams(clp1));
-        // 专业模式开关：紧挨在放大倍率右边，折叠态也常驻可见
-        proBtn = new TextView(this);
-        proBtn.setText("专业");
-        proBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        proBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        proBtn.setGravity(Gravity.CENTER);
-        proBtn.setSingleLine(true);
-        proBtn.setPadding(dpH(12), 0, dpH(12), 0);
-        proBtn.setOnClickListener(v -> setProMode(!proMode));
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dpH(32));
-        plp.leftMargin = dpH(4);
-        plp.rightMargin = dpH(10);
-        collapsedBar.addView(proBtn, plp);
-        styleProButton();
         LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cblp.topMargin = dpH(12);
@@ -1006,11 +934,6 @@ public class MainActivity extends ComponentActivity {
                 applyInsetsToCurrentLayout();
             }
         });
-
-        // 焦距环要占掉快门上方一圈，这里留出空档，免得压住上面那排按钮
-        View ringGap = new View(this);
-        console.addView(ringGap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dpH(36)));
 
         // 主操作行
         mainRowUi = new FrameLayout(this);
@@ -1075,23 +998,6 @@ public class MainActivity extends ComponentActivity {
         cLp.gravity = Gravity.BOTTOM;
         root.addView(consoleUi, cLp);
 
-        // 焦距环叠在根布局上，按快门的实际圆心定位：不参与排版，切模式时别的东西不会挪
-        focusArc = new FocusArcView(this);
-        focusArc.setVisibility(View.GONE);
-        focusArc.setListener((p, auto) -> {
-            if (!proMode) return;
-            if (auto) {
-                proCamera.setFocus(null);
-            } else if (proCamera.manualFocusSupported()) {
-                proCamera.setFocus(proCamera.maxFocusDiopters * (1f - p));
-            }
-        });
-        FrameLayout.LayoutParams faLp = new FrameLayout.LayoutParams(dpRing(), dpRing());
-        faLp.gravity = Gravity.TOP | Gravity.START;
-        root.addView(focusArc, faLp);
-        consoleUi.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
-                positionFocusArc());
-
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
             insetTop = bars.top;
@@ -1134,7 +1040,6 @@ public class MainActivity extends ComponentActivity {
                 if (land != deviceLandscape) {
                     deviceLandscape = land;
                     updatePreviewBox();
-                    if (proMode) buildProColumn();
                 }
             }
         };
@@ -1228,7 +1133,6 @@ public class MainActivity extends ComponentActivity {
             }
         }
         consoleUi.setPadding(0, 0, 0, insetBottom + dpH(10));
-        if (focusArc != null) focusArc.post(this::positionFocusArc);
     }
 
     private LinearLayout.LayoutParams toolLp(int leftMargin) {
@@ -1315,9 +1219,9 @@ public class MainActivity extends ComponentActivity {
         chip.setTextColor(on ? Color.parseColor("#0A0B0D") : Color.parseColor("#E6FFFFFF"));
     }
 
-    /** 取景框要不要走滤镜覆盖层：有滤镜或手动白平衡都算 */
+    /** 取景框要不要走滤镜覆盖层 */
     private boolean colorActive() {
-        return filterActive() || wbManual();
+        return filterActive();
     }
 
     private boolean filterActive() {
@@ -1624,453 +1528,6 @@ public class MainActivity extends ComponentActivity {
         return String.format(java.util.Locale.US, "%.1f×", ratio);
     }
 
-    // ======================= 专业模式 =======================
-
-    /** 焦距环视图边长：内半径 65dp + 刻度 + 余量 */
-    private int dpRing() {
-        return dpH(200);
-    }
-
-    /** 把焦距环摆到快门圆心上；环不参与排版，切模式时其它控件不会挪 */
-    private void positionFocusArc() {
-        if (focusArc == null || shutter == null) return;
-        View parent = (View) focusArc.getParent();
-        if (parent == null) return;
-        int[] sLoc = new int[2];
-        int[] rLoc = new int[2];
-        try {
-            shutter.getLocationInWindow(sLoc);
-            parent.getLocationInWindow(rLoc);
-        } catch (Throwable t) {
-            return;
-        }
-        float cx = sLoc[0] - rLoc[0] + shutter.getWidth() / 2f;
-        float cy = sLoc[1] - rLoc[1] + shutter.getHeight() / 2f;
-        int size = dpRing();
-        ViewGroup.LayoutParams lp = focusArc.getLayoutParams();
-        if (!(lp instanceof FrameLayout.LayoutParams)) return;
-        FrameLayout.LayoutParams f = (FrameLayout.LayoutParams) lp;
-        int left = Math.round(cx - size / 2f);
-        int top = Math.round(cy - size / 2f);
-        if (f.leftMargin == left && f.topMargin == top && f.width == size) return;
-        f.width = size;
-        f.height = size;
-        f.leftMargin = left;
-        f.topMargin = top;
-        focusArc.setLayoutParams(f);
-    }
-
-    private void styleProButton() {
-        if (proBtn == null) return;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dpH(14));
-        bg.setColor(proMode ? PRO_BLUE : Color.parseColor("#22FFFFFF"));
-        if (!proMode) bg.setStroke(Math.max(1, dpH(1)), Color.parseColor("#33FFFFFF"));
-        proBtn.setBackground(bg);
-        proBtn.setTextColor(proMode ? Color.WHITE : Color.parseColor("#CCFFFFFF"));
-    }
-
-    private TextView makeProChip(String text, Runnable click) {
-        TextView chip = new TextView(this);
-        chip.setText(text);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-        chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        chip.setGravity(Gravity.CENTER);
-        chip.setSingleLine(true);
-        chip.setPadding(dpH(6), 0, dpH(6), 0);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dpH(13));
-        bg.setColor(Color.parseColor("#22FFFFFF"));
-        bg.setStroke(Math.max(1, dpH(1)), Color.parseColor("#33FFFFFF"));
-        chip.setBackground(bg);
-        chip.setTextColor(Color.parseColor("#E6FFFFFF"));
-        chip.setOnClickListener(v -> click.run());
-        return chip;
-    }
-
-    /** 右侧竖排参数：四颗竖胶囊常驻，点开在下方拉出该参数的无级滑杆 */
-    private void buildProColumn() {
-        if (proColumn == null) return;
-        proColumn.removeAllViews();
-        proColumn.addView(proSlot(wbLabel(), "wb", () -> expandPro("wb")));
-        proColumn.addView(proSlot("ISO " + (proIso == null ? "自动" : String.valueOf(proIso)),
-                "iso", () -> expandPro("iso")));
-        proColumn.addView(proSlot("S " + (proShutterNs == null ? "自动"
-                : shutterLabel(proShutterNs)), "shutter", () -> expandPro("shutter")));
-        proColumn.addView(proSlot(String.format(java.util.Locale.US, "EV %+.1f", proEv),
-                "ev", () -> expandPro("ev")));
-    }
-
-    /** 一颗竖排参数：槽位固定，胶囊顺时针转 90°，整列自上而下 */
-    private FrameLayout proSlot(String text, String key, Runnable click) {
-        FrameLayout slot = new FrameLayout(this);
-        TextView chip = makeProChip(text, click);
-        if (key.equals(proExpanded)) {
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.RECTANGLE);
-            bg.setCornerRadius(dpH(13));
-            bg.setColor(Color.parseColor("#E6FFFFFF"));
-            chip.setBackground(bg);
-            chip.setTextColor(Color.parseColor("#0A0B0D"));
-        }
-        chip.setRotation(90f);
-        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dpH(74), dpH(24));
-        clp.gravity = Gravity.CENTER;
-        slot.addView(chip, clp);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dpH(30), dpH(78));
-        slp.bottomMargin = dpH(4);
-        slot.setLayoutParams(slp);
-        return slot;
-    }
-
-    private void expandPro(String which) {
-        proExpanded = which.equals(proExpanded) ? null : which;
-        buildProColumn();
-        if (proExpanded == null) {
-            if (proBar != null) proBar.setVisibility(View.GONE);
-            if (proBar2 != null) proBar2.setVisibility(View.GONE);
-        } else {
-            buildProBar(proExpanded);
-        }
-    }
-
-    /** 展开后的无级滑杆：横持时看到的是参数下方的一条横条，屏幕坐标里是竖的 */
-    private void buildProBar(String which) {
-        if (proBar == null || proBar2 == null) return;
-        proBar.removeAllViews();
-        proBar2.removeAllViews();
-        proBar2.setVisibility(View.GONE);
-
-        if ("wb".equals(which)) {
-            final TextView[] tempVal = new TextView[1];
-            addRotSeek(proBar, tempProgress(), p -> {
-                proWbKelvin = 2800 + Math.round(p * 52f);
-                applyFilterMode();
-                if (tempVal[0] != null) tempVal[0].setText(proWbKelvin + "K");
-            });
-            tempVal[0] = addRotValue(proBar,
-                    proWbKelvin == null ? "自动" : proWbKelvin + "K");
-
-            final TextView[] tintVal = new TextView[1];
-            addRotSeek(proBar2, tintProgress(), p -> {
-                proTint = Math.round((p - 50) * 1.2f);
-                if (proWbKelvin == null) proWbKelvin = 5500;
-                applyFilterMode();
-                if (tintVal[0] != null) tintVal[0].setText(tintText());
-            });
-            addRotAuto(proBar, () -> applyAuto("wb"));
-            tintVal[0] = addRotValue(proBar2, tintText());
-            // 红绿条不放自动，但用等高空位补齐，两根条的滑杆才会对齐
-            proBar2.addView(new View(this), new LinearLayout.LayoutParams(dpH(34), dpH(44)));
-            proBar2.setVisibility(View.VISIBLE);
-        } else {
-            final TextView[] val = new TextView[1];
-            addRotSeek(proBar, proProgressOf(which), p -> {
-                applyProgress(which, p, false);
-                if (val[0] != null) val[0].setText(proValueText(which, p));
-            });
-            val[0] = addRotValue(proBar, proValueText(which, proProgressOf(which)));
-            addRotAuto(proBar, () -> applyAuto(which));
-        }
-        proBar.setVisibility(View.VISIBLE);
-    }
-
-    private String wbLabel() {
-        if (proWbKelvin == null) return "WB 自动";
-        return proTint == 0 ? "WB " + proWbKelvin + "K"
-                : "WB " + proWbKelvin + "K" + (proTint > 0 ? "+" : "") + proTint;
-    }
-
-    private String tintText() {
-        return (proTint > 0 ? "+" : "") + proTint;
-    }
-
-    private int tempProgress() {
-        int k = proWbKelvin == null ? 5500 : proWbKelvin;
-        return Math.max(0, Math.min(100, Math.round((k - 2800) * 100f / 5200f)));
-    }
-
-    private int tintProgress() {
-        return Math.max(0, Math.min(100, Math.round(proTint / 1.2f + 50)));
-    }
-
-    /** 一根顺时针转 90° 的滑杆：屏幕上是竖的，横持看就是横向 */
-    private void addRotSeek(LinearLayout bar, int progress,
-                            java.util.function.IntConsumer onProgress) {
-        addRotSeek(bar, 100, progress, onProgress);
-    }
-
-    private void addRotSeek(LinearLayout bar, int max, int progress,
-                            java.util.function.IntConsumer onProgress) {
-        android.widget.SeekBar seek = new android.widget.SeekBar(this);
-        seek.setMax(Math.max(1, max));
-        seek.setProgress(Math.max(0, Math.min(max, progress)));
-        seek.setRotation(90f);
-        FrameLayout slot = new FrameLayout(this);
-        FrameLayout.LayoutParams skp = new FrameLayout.LayoutParams(dpH(180), dpH(34));
-        skp.gravity = Gravity.CENTER;
-        slot.addView(seek, skp);
-        bar.addView(slot, new LinearLayout.LayoutParams(dpH(40), dpH(184)));
-        seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser) {
-                if (!fromUser) return;
-                onProgress.accept(p);
-            }
-
-            @Override
-            public void onStartTrackingTouch(android.widget.SeekBar sb) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(android.widget.SeekBar sb) {
-                onProgress.accept(sb.getProgress());
-                buildProColumn();
-            }
-        });
-    }
-
-    private TextView addRotValue(LinearLayout bar, String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        tv.setTextColor(Color.parseColor("#E6FFFFFF"));
-        tv.setGravity(Gravity.CENTER);
-        tv.setSingleLine(true);
-        tv.setRotation(90f);
-        FrameLayout slot = new FrameLayout(this);
-        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(dpH(60), dpH(24));
-        vlp.gravity = Gravity.CENTER;
-        slot.addView(tv, vlp);
-        bar.addView(slot, new LinearLayout.LayoutParams(dpH(30), dpH(64)));
-        return tv;
-    }
-
-    private void addRotAuto(LinearLayout bar, Runnable action) {
-        TextView chip = makeProChip("自动", action);
-        chip.setRotation(90f);
-        FrameLayout slot = new FrameLayout(this);
-        FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(dpH(40), dpH(22));
-        alp.gravity = Gravity.CENTER;
-        slot.addView(chip, alp);
-        bar.addView(slot, new LinearLayout.LayoutParams(dpH(34), dpH(44)));
-    }
-
-    private int proProgressOf(String which) {
-        switch (which) {
-            case "wb": {
-                int k = proWbKelvin == null ? 5500 : proWbKelvin;
-                return Math.max(0, Math.min(100, Math.round((k - 2800) * 100f / 5200f)));
-            }
-            case "iso": {
-                int lo = Math.max(50, proCamera.isoRange.getLower());
-                int hi = Math.min(6400, proCamera.isoRange.getUpper());
-                int iso = proIso == null ? Math.max(lo, Math.min(hi, 400)) : proIso;
-                return progressLog(iso, lo, hi);
-            }
-            case "shutter": {
-                long lo = Math.max(300_000L, proCamera.shutterRange.getLower());
-                long hi = Math.min(1_000_000_000L, proCamera.shutterRange.getUpper());
-                long ns = proShutterNs == null ? 8_000_000L : proShutterNs;
-                // 方向对调：0 = 最慢（1s），100 = 最快
-                return 100 - progressLog(ns, lo, hi);
-            }
-            default:
-                return Math.max(0, Math.min(100, Math.round((proEv + 2f) * 100f / 4f)));
-        }
-    }
-
-    private static int progressLog(double v, double lo, double hi) {
-        if (lo <= 0 || hi <= lo) return 50;
-        double t = Math.log(v / lo) / Math.log(hi / lo);
-        return Math.max(0, Math.min(100, (int) Math.round(t * 100)));
-    }
-
-    private String proValueText(String which, int p) {
-        switch (which) {
-            case "wb":
-                return (2800 + Math.round(p * 52f)) + "K";
-            case "iso": {
-                int lo = Math.max(50, proCamera.isoRange.getLower());
-                int hi = Math.min(6400, proCamera.isoRange.getUpper());
-                return "ISO " + Math.round(Math.exp(Math.log(lo) + (Math.log(hi) - Math.log(lo)) * p / 100.0));
-            }
-            case "shutter": {
-                long lo = Math.max(300_000L, proCamera.shutterRange.getLower());
-                long hi = Math.min(1_000_000_000L, proCamera.shutterRange.getUpper());
-                double t = (100 - p) / 100.0;
-                long ns = (long) Math.exp(Math.log(lo) + (Math.log(hi) - Math.log(lo)) * t);
-                return shutterLabel(ns);
-            }
-            default:
-                return String.format(java.util.Locale.US, "%+.1f", -2f + p * 4f / 100f);
-        }
-    }
-
-    private long lastProApplyMs;
-
-    /** 实时下发：拖动过程中每 50ms 至少推一次，松手时强制推一次 */
-    private void applyProgress(String which, int p, boolean force) {
-        long now = SystemClock.uptimeMillis();
-        if (!force && now - lastProApplyMs < 50) return;
-        lastProApplyMs = now;
-        switch (which) {
-            case "wb": {
-                int k = 2800 + Math.round(p * 52f);
-                proWbKelvin = k;
-                proCamera.setWhiteBalance(k, proTint);
-                break;
-            }
-            case "iso": {
-                int lo = Math.max(50, proCamera.isoRange.getLower());
-                int hi = Math.min(6400, proCamera.isoRange.getUpper());
-                int iso = (int) Math.round(Math.exp(Math.log(lo)
-                        + (Math.log(hi) - Math.log(lo)) * p / 100.0));
-                proIso = iso;
-                proCamera.setIso(iso);
-                break;
-            }
-            case "shutter": {
-                long lo = Math.max(300_000L, proCamera.shutterRange.getLower());
-                long hi = Math.min(1_000_000_000L, proCamera.shutterRange.getUpper());
-                double t = (100 - p) / 100.0;
-                long ns = (long) Math.exp(Math.log(lo) + (Math.log(hi) - Math.log(lo)) * t);
-                proShutterNs = ns;
-                proCamera.setShutter(ns);
-                break;
-            }
-            default: {
-                float ev = -2f + p * 4f / 100f;
-                proEv = ev;
-                applyEv(ev);
-                break;
-            }
-        }
-    }
-
-    private void applyAuto(String which) {
-        switch (which) {
-            case "wb":
-                proWbKelvin = null;
-                proTint = 0;
-                applyFilterMode();
-                break;
-            case "iso":
-                proIso = null;
-                proCamera.setIso(null);
-                break;
-            case "shutter":
-                proShutterNs = null;
-                proCamera.setShutter(null);
-                break;
-            default:
-                proEv = 0f;
-                applyEv(0f);
-                break;
-        }
-        buildProColumn();
-        if (proExpanded != null) buildProBar(proExpanded);
-    }
-
-    private void setProMode(boolean on) {
-        if (on && scanMode) {
-            toast("扫描模式下不能进专业模式");
-            return;
-        }
-        if (on && !proCamera.ready()) {
-            toast("相机还没就绪，稍后再试");
-            return;
-        }
-        proMode = on;
-        if (on) setExpanded(null);
-        applyProModeUi();
-        if (on) {
-            reapplyPro();
-        } else {
-            proCamera.reset();
-            proEv = 0f;
-            proWbKelvin = null;
-            proTint = 0;
-            applyEv(0f);
-            applyFilterMode();
-            if (focusArc != null) focusArc.resetToAuto();
-            buildProColumn();
-        }
-    }
-
-    /** 只切界面：焦距环/参数列只在专业模式出现，其余控制台元素让位 */
-    private void applyProModeUi() {
-        styleProButton();
-        if (focusArc != null) {
-            focusArc.setVisibility(proMode ? View.VISIBLE : View.GONE);
-            if (proMode) {
-                focusArc.resetToAuto();
-                focusArc.post(this::positionFocusArc);
-            }
-        }
-        if (proColumn != null) {
-            proColumn.setVisibility(proMode ? View.VISIBLE : View.GONE);
-            if (proMode) {
-                buildProColumn();
-            } else {
-                proExpanded = null;
-                if (proBar != null) proBar.setVisibility(View.GONE);
-                if (proBar2 != null) proBar2.setVisibility(View.GONE);
-            }
-        }
-        if (filterScroll != null) {
-            filterScroll.setVisibility(proMode || !"filter".equals(expandedSection)
-                    ? View.GONE : View.VISIBLE);
-        }
-        if (ratioRow != null) {
-            ratioRow.setVisibility(proMode || !"ratio".equals(expandedSection)
-                    ? View.GONE : View.VISIBLE);
-        }
-        // 专业模式把快门行加高，焦距环才能完整包住快门并接收触摸
-        if (mainRowUi != null
-                && mainRowUi.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-            LinearLayout.LayoutParams lp =
-                    (LinearLayout.LayoutParams) mainRowUi.getLayoutParams();
-            int h = dpH(92);
-            if (lp.height != h) {
-                lp.height = h;
-                mainRowUi.setLayoutParams(lp);
-            }
-        }
-    }
-
-    /** 相机重绑后把手动参数重新下发一遍（重复请求参数会随会话重建丢失） */
-    private void reapplyPro() {
-        proCamera.setFocus(null);
-        if (focusArc != null) focusArc.resetToAuto();
-        proCamera.setIso(proIso);
-        proCamera.setShutter(proShutterNs);
-        applyEv(proEv);
-        applyFilterMode();
-    }
-
-    private static String shutterLabel(long ns) {
-        if (ns >= 1_000_000_000L) return Math.round(ns / 1_000_000_000f) + "s";
-        long d = Math.max(1, Math.round(1_000_000_000.0 / ns));
-        return "1/" + d;
-    }
-
-    private void applyEv(float ev) {
-        if (camera == null || cameraControl == null) return;
-        try {
-            androidx.camera.core.ExposureState st = camera.getCameraInfo().getExposureState();
-            android.util.Range<Integer> range = st.getExposureCompensationRange();
-            float step = st.getExposureCompensationStep().floatValue();
-            if (step <= 0f) return;
-            int idx = Math.round(ev / step);
-            idx = Math.max(range.getLower(), Math.min(range.getUpper(), idx));
-            cameraControl.setExposureCompensationIndex(idx);
-        } catch (Throwable t) {
-            Log.w(TAG, "set ev failed", t);
-        }
-    }
 
     private void refreshChips() {
         for (TextView chip : zoomChips) {
@@ -2243,7 +1700,6 @@ public class MainActivity extends ComponentActivity {
      */
     private void onModeChanged() {
         Trace.log("Mode", "scan=" + (scanMode ? 1 : 0));
-        if (scanMode && proMode) setProMode(false);
         // 扫描模式不需要动态照片，预录停掉，别占着编码器
         if (scanMode) stopRingDiscard();
         if (overlayView != null) overlayView.clear();
@@ -2794,8 +2250,6 @@ public class MainActivity extends ComponentActivity {
                 } catch (Throwable ignore) {
                 }
             }
-            proCamera.attach(camera);
-            if (proMode) reapplyPro();
             syncCaptureRotation();
             applyFlashMode();
             try {
@@ -4435,32 +3889,15 @@ public class MainActivity extends ComponentActivity {
         return o.outWidth > 0 && o.outHeight > 0;
     }
 
-    /** 把非 Normal 的 EXIF 方向物理旋转进像素；无旋转时原样返回，不重编码 */
+    /** 当前要套的颜色表 */
+    private LutFilter currentLut() {
+        return currentFilter == null ? null : currentFilter.lut();
+    }
+
     /**
      * 把 EXIF 方向烧进像素，并按拍摄比例中心裁剪；两件事都不需要就直接返回原文件，
      * 避免无谓的二次 JPEG 压缩。
      */
-    /** 专业模式下改过色温或红绿 = 手动白平衡（走数字 LUT，不碰相机 AWB） */
-    private boolean wbManual() {
-        return proMode && (proWbKelvin != null || proTint != 0);
-    }
-
-    /** 白平衡增益表（相对 5500K 中性） */
-    private LutFilter wbLut() {
-        if (!wbManual()) return null;
-        float[] g = ProCamera.wbGains(proWbKelvin == null ? 5500 : proWbKelvin, proTint);
-        return LutFilter.fromGains(g[0], g[1], g[2]);
-    }
-
-    /** 当前要套的颜色表：白平衡与滤镜复合，三者共用同一个出口 */
-    private LutFilter currentLut() {
-        LutFilter filter = currentFilter == null ? null : currentFilter.lut();
-        LutFilter wb = wbLut();
-        if (wb == null) return filter;
-        if (filter == null) return wb;
-        return wb.compose(filter);
-    }
-
     private static File normalizeCapture(File f, CaptureRatio ratio, boolean landscape,
                                          LutFilter lut) {
         if (f == null || !f.isFile()) return f;
