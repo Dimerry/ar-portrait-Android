@@ -277,13 +277,14 @@ git checkout experimental
 # 首次需要准备工具链
 bash tools/setup-android-build.sh
 
-# 用正式 keystore 签名，与正式包同源，可直接覆盖安装
+# 签名：keystore 与口令不入库，需自备；如持有发布 keystore 则与正式包同源
 export AR_STORE_PASSWORD='你的口令'
 bash tools/build-apk.sh   # 产出 ar-portrait-<versionName>.apk
 adb install -r ar-portrait-<versionName>.apk
 ```
 
-- 覆盖安装前先备份；实验包按 `exp<N>` 命名（当前 `1.2.0` 对应 `exp121`），仅供自建尝鲜，不承接正式发布。
+- 覆盖安装前先备份；用发布 keystore 签名可直接覆盖安装，自签名则需先卸载正式包。
+- 实验包按 `exp<N>` 命名（当前 `1.2.0` 对应 `exp121`），仅供自建尝鲜，不承接正式发布。
 
 ## 分支与版本
 
