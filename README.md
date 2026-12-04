@@ -295,7 +295,7 @@ adb install -r ar-portrait-<versionName>.apk
 | `experimental` | 实验分支 | 所有代码改动先提交并推送到这里；用于验证性/破坏性改动（新匹配与跟踪算法、渲染管线、交互重构）；允许 rebase / force-push / reset，不保证可编译或数据兼容，不承接发布；验证通过后再合回 main |
 | `offline` | 离线版产品线 | 独立发版（0.1.x），去掉账号、云端相册、上传与打印，只用本地照片库与本地叠加；不依赖 ar-portrait |
 
-> 例外：README「已知问题」等文档更新可直接提交到 `main`（仅文档，不含代码）。
+> 例外：README 等文档更新可直接提交到 `main`（不含代码）。
 
 当前版本 **1.2.0**（versionCode 62），标签 `v1.2.0` 打在 `main` 上；实验构建版本为 `1.2.1-exp<N>`（领先主线 `0.0.1`，versionCode 需大于 62）。包名 `com.dimerry.artrack`，ABI `arm64-v8a` / `armeabi-v7a`。
 
