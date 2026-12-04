@@ -240,13 +240,60 @@ AR_UPDATE_FEED_URL=http://192.168.1.10:8090/api/app/latest \
 
 - 打印：客户端只提交打印任务，打印链路在服务端，且未经实体打印机验证。
 
+## 已知问题
+
+> 本节写在 `main` 上，说明**实验分支（`experimental`）已修复、但主线尚未包含**的问题，以及主线当前仍存在的已知限制。
+> 约定：代码改动一律先提交、推送到 `experimental` 并验证，`main` 只通过合并实验分支更新；
+> 实验分支每修好一个影响主线用户的问题，就立即在本节「实验分支已修复」补一行（问题、影响、修复对应的 `exp<N>` 构件或提交），
+> 随实验分支合入 `main` 后再移除。README 的本节是唯一允许直接提交到 `main` 的改动（仅文档，不含代码）。
+
+### 尚未修复 / 已知限制
+
+- **静止场景偶发视频闪烁**：目标静止时叠加视频偶尔闪一下。`exp120` 试过“周期性重触发对焦 + 状态栏迟滞 + 视频保持 520ms”，实测无改善且副作用明显，已回滚（`exp121` = `exp119`），根因尚未定位。
+- **远距离 / 小目标**：目标只占画面宽 12%~15% 时锁定率明显下降，弱光、强运动模糊下更容易丢锁。
+- **打印**：客户端只提交打印任务，出纸取决于服务端与打印机，未在多种机型上验证。
+- **自签名 HTTPS**：设置默认允许 HTTP 和自签名证书（方便自建/局域网）；公网使用请关闭，只信任自有 CA。
+- **动态照片**：依赖设备编码器与系统相册兼容性，部分机型可能无法识别。
+
+### 实验分支已修复、主线尚未包含
+
+当前 `main` 与 `experimental` 的代码一致，暂无领先主线的修复。
+
+以后每修一项按下面格式追加，合入 `main` 后删除该行：
+
+| 问题 | 影响 | 修复（实验构件 / 提交） |
+|---|---|---|
+| <问题描述> | <触发条件 / 影响范围> | `1.2.0-exp<N>` / `<提交>` |
+
+### 想先试最新功能与修复？可以基于实验分支自行构建
+
+如果希望使用 `experimental` 上的最新功能与修复，并且**已备份全部数据**（云端配置、本地目标库 `files/targets`、keystore 与口令，以及服务端数据），可以自行构建安装实验版；实验分支允许 rebase / force-push / reset，不保证可编译或数据兼容：
+
+```bash
+git clone https://github.com/Dimerry/ar-portrait-Android.git
+cd ar-portrait-Android
+git checkout experimental
+
+# 首次需要准备工具链
+bash tools/setup-android-build.sh
+
+# 用正式 keystore 签名，与正式包同源，可直接覆盖安装
+export AR_STORE_PASSWORD='你的口令'
+bash tools/build-apk.sh   # 产出 ar-portrait-<versionName>.apk
+adb install -r ar-portrait-<versionName>.apk
+```
+
+- 覆盖安装前先备份；实验包按 `exp<N>` 命名（当前 `1.2.0` 对应 `exp121`），仅供自建尝鲜，不承接正式发布。
+
 ## 分支与版本
 
 | 分支 | 定位 | 规则 |
 |---|---|---|
-| `main` | 稳定发布线 | 可发布的代码；完整云端功能需连接 ar-portrait；每次发版在 main 上打 `v<versionName>` 标签 |
-| `experimental` | 实验分支 | 从 main 同步创建，用于验证性/破坏性改动（新匹配与跟踪算法、渲染管线、交互重构）；允许 rebase / force-push / reset，不保证可编译或数据兼容，不承接发布；验证通过后再合回 main |
+| `main` | 稳定发布线 | 可发布的代码；完整云端功能需连接 ar-portrait；每次发版在 main 上打 `v<versionName>` 标签；**不接受直接提交或推送**，只通过合并验证过的实验分支更新 |
+| `experimental` | 实验分支 | 所有代码改动先提交并推送到这里；用于验证性/破坏性改动（新匹配与跟踪算法、渲染管线、交互重构）；允许 rebase / force-push / reset，不保证可编译或数据兼容，不承接发布；验证通过后再合回 main |
 | `offline` | 离线版产品线 | 独立发版（0.1.x），去掉账号、云端相册、上传与打印，只用本地照片库与本地叠加；不依赖 ar-portrait |
+
+> 例外：README「已知问题」等文档更新可直接提交到 `main`（仅文档，不含代码）。
 
 当前版本 **1.2.0**（versionCode 62），标签 `v1.2.0` 打在 `main` 上；包名 `com.dimerry.artrack`，ABI `arm64-v8a` / `armeabi-v7a`。
 
