@@ -187,7 +187,10 @@ public class MainActivity extends ComponentActivity {
     private boolean metricsOpen = false;
     private boolean tracking = false;
     private float zoomRatio = 1f;
+    private float minZoom = 1f;
     private float maxZoom = 5f;
+    /** 35mm 等效焦距（mm），zoomRatio==1.0 时；<=0 表示未知 */
+    private float baseFocalMm = 0f;
 
     private ExecutorService analysisExecutor;
     /** 单线程串行处理连拍收尾：解码/EXIF/压缩/入库不并发，避免多张 12MP 同时解码 OOM。 */
@@ -771,7 +774,7 @@ public class MainActivity extends ComponentActivity {
                     @Override
                     public boolean onScale(ScaleGestureDetector d) {
                         if (cameraControl == null) return false;
-                        zoomRatio = Math.max(1f, Math.min(maxZoom, zoomRatio * d.getScaleFactor()));
+                        zoomRatio = Math.max(minZoom, Math.min(maxZoom, zoomRatio * d.getScaleFactor()));
                         try {
                             cameraControl.setZoomRatio(zoomRatio);
                         } catch (Throwable ignore) {
@@ -1296,8 +1299,7 @@ public class MainActivity extends ComponentActivity {
         if (filterBtn == null) return;
         filterBtn.setText("滤镜 · " + (currentFilter == null ? "原图" : currentFilter.name));
         ratioBtn.setText(captureRatio.label);
-        zoomBtn.setText(Math.abs(zoomRatio - Math.round(zoomRatio)) < 0.05f
-                ? ((int) Math.round(zoomRatio)) + "×" : String.format("%.1f×", zoomRatio));
+        zoomBtn.setText(formatZoomLabel(zoomRatio));
         styleConsoleChip(filterBtn, "filter".equals(expandedSection));
         styleConsoleChip(ratioBtn, "ratio".equals(expandedSection));
         styleConsoleChip(zoomBtn, "zoom".equals(expandedSection));
@@ -1543,11 +1545,48 @@ public class MainActivity extends ComponentActivity {
     private void buildZoomChips() {
         zoomRow.removeAllViews();
         zoomChips.clear();
-        float[] steps = new float[]{1f, 2f, 5f};
-        for (final float step : steps) {
-            if (step > maxZoom + 0.01f) continue;
+
+        // 生成档位：优先按 35mm 等效焦距展示（像 16mm/24mm/50mm）；拿不到焦距则退回 ×。
+        java.util.List<Float> ratios = new java.util.ArrayList<>();
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        if (baseFocalMm > 0.01f) {
+            // 超广角（若设备支持缩到 1x 以下）
+            if (minZoom < 0.95f) {
+                float uwRatio = minZoom;
+                ratios.add(uwRatio);
+                labels.add(Math.round(baseFocalMm * uwRatio) + "mm");
+            }
+            float[] muls = new float[]{1f, 2f, 3f, 5f};
+            for (float m : muls) {
+                float r = m;
+                if (r < minZoom - 0.01f || r > maxZoom + 0.01f) continue;
+                // 避免和超广角太近
+                if (!ratios.isEmpty() && Math.abs(r - ratios.get(ratios.size() - 1)) < 0.15f) continue;
+                ratios.add(r);
+                labels.add(Math.round(baseFocalMm * r) + "mm");
+            }
+            // 如果只有一个档位（少见），至少补一个最大档
+            if (ratios.size() == 1 && maxZoom > ratios.get(0) + 0.2f) {
+                ratios.add(maxZoom);
+                labels.add(Math.round(baseFocalMm * maxZoom) + "mm");
+            }
+        } else {
+            float[] steps = new float[]{minZoom < 0.95f ? minZoom : 1f, 1f, 2f, 5f};
+            java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+            for (float step : steps) {
+                if (step < minZoom - 0.01f || step > maxZoom + 0.01f) continue;
+                String label = formatZoomLabel(step);
+                if (!seen.add(label)) continue;
+                ratios.add(step);
+                labels.add(label);
+            }
+        }
+
+        for (int i = 0; i < ratios.size(); i++) {
+            final float step = ratios.get(i);
+            final String label = labels.get(i);
             TextView chip = new TextView(this);
-            chip.setText(step == Math.round(step) ? ((int) step) + "×" : step + "×");
+            chip.setText(label);
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             chip.setGravity(Gravity.CENTER);
@@ -1557,7 +1596,7 @@ public class MainActivity extends ComponentActivity {
             lp.leftMargin = dpH(4);
             lp.rightMargin = dpH(4);
             chip.setOnClickListener(v -> {
-                zoomRatio = Math.max(1f, Math.min(maxZoom, step));
+                zoomRatio = Math.max(minZoom, Math.min(maxZoom, step));
                 if (cameraControl != null) {
                     try {
                         cameraControl.setZoomRatio(zoomRatio);
@@ -1573,6 +1612,16 @@ public class MainActivity extends ComponentActivity {
         }
         refreshChips();
         refreshCollapsedBar();
+    }
+
+    private String formatZoomLabel(float ratio) {
+        if (baseFocalMm > 0.01f) {
+            return Math.round(baseFocalMm * ratio) + "mm";
+        }
+        if (Math.abs(ratio - Math.round(ratio)) < 0.05f) {
+            return ((int) Math.round(ratio)) + "×";
+        }
+        return String.format(java.util.Locale.US, "%.1f×", ratio);
     }
 
     // ======================= 专业模式 =======================
@@ -2037,9 +2086,51 @@ public class MainActivity extends ComponentActivity {
 
     private float parseChip(String s) {
         try {
-            return Float.parseFloat(s.replace("×", "").trim());
+            String t = s.trim().replace("mm", "").replace("×", "").trim();
+            float v = Float.parseFloat(t);
+            // mm 标签：换算回 zoomRatio
+            if (s.contains("mm") && baseFocalMm > 0.01f) {
+                return v / baseFocalMm;
+            }
+            return v;
         } catch (Throwable t) {
             return 1f;
+        }
+    }
+
+    /** 计算 zoomRatio==1.0 时的 35mm 等效焦距（mm）；拿不到则返回 0。 */
+    private float computeBaseFocalMm(Camera camera) {
+        if (camera == null) return 0f;
+        try {
+            androidx.camera.camera2.interop.Camera2CameraInfo info2 =
+                    androidx.camera.camera2.interop.Camera2CameraInfo.from(camera.getCameraInfo());
+            float[] focals = info2.getCameraCharacteristic(
+                    android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            android.util.SizeF sensor = info2.getCameraCharacteristic(
+                    android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+            android.graphics.Rect active = info2.getCameraCharacteristic(
+                    android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            android.util.Size pixelArray = info2.getCameraCharacteristic(
+                    android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+            if (focals == null || focals.length == 0 || focals[0] <= 0f || sensor == null) return 0f;
+            float focal = focals[0];
+            float sensorW = sensor.getWidth();
+            float sensorH = sensor.getHeight();
+            // active array 可能裁切了有效区域，按比例修正传感器尺寸
+            if (active != null && pixelArray != null && pixelArray.getWidth() > 0 && pixelArray.getHeight() > 0) {
+                sensorW = sensorW * ((float) active.width() / (float) pixelArray.getWidth());
+                sensorH = sensorH * ((float) active.height() / (float) pixelArray.getHeight());
+            }
+            if (sensorW <= 0f || sensorH <= 0f) return 0f;
+            // 35mm 全画幅对角线 43.27mm
+            double diag = Math.sqrt(sensorW * sensorW + sensorH * sensorH);
+            if (diag <= 0d) return 0f;
+            float eq = (float) (focal * 43.27d / diag);
+            // 常见机型给出的等效焦距通常是 13/24/26/28mm 这类值；太离谱就丢弃
+            if (eq < 8f || eq > 200f) return 0f;
+            return Math.round(eq);
+        } catch (Throwable t) {
+            return 0f;
         }
     }
 
@@ -2085,7 +2176,7 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void showZoomBadge() {
-        zoomBadge.setText(String.format(Locale.US, "%.1f×", zoomRatio));
+        zoomBadge.setText(formatZoomLabel(zoomRatio));
         zoomBadge.setVisibility(View.VISIBLE);
         main.removeCallbacks(hideZoom);
         stopRenderLoop();
@@ -2708,11 +2799,24 @@ public class MainActivity extends ComponentActivity {
             syncCaptureRotation();
             applyFlashMode();
             try {
-                maxZoom = camera.getCameraInfo().getZoomState().getValue().getMaxZoomRatio();
+                androidx.camera.core.ZoomState zs = camera.getCameraInfo().getZoomState().getValue();
+                if (zs != null) {
+                    minZoom = zs.getMinZoomRatio();
+                    maxZoom = zs.getMaxZoomRatio();
+                } else {
+                    minZoom = 1f;
+                    maxZoom = 5f;
+                }
             } catch (Throwable ignore) {
+                minZoom = 1f;
                 maxZoom = 5f;
             }
+            baseFocalMm = computeBaseFocalMm(camera);
             zoomRatio = 1f;
+            try {
+                if (cameraControl != null) cameraControl.setZoomRatio(zoomRatio);
+            } catch (Throwable ignore) {
+            }
             overlayView.clear();
             smoother.reset();
             lastOkTs = 0;
@@ -2721,8 +2825,9 @@ public class MainActivity extends ComponentActivity {
             Trace.log("Cam", "bound scan=" + (scanMode ? 1 : 0) + " streams=" + ucs.size()
                     + " analysis=" + (analysisUseCase != null ? 1 : 0)
                     + " shot=" + (imageCapture != null ? 1 : 0)
-                    + " video=" + (videoReady ? 1 : 0));
-            Log.i(TAG, "camera bound 4:3, maxZoom=" + maxZoom);
+                    + " video=" + (videoReady ? 1 : 0)
+                    + " focalMm=" + baseFocalMm + " zoom=[" + minZoom + "," + maxZoom + "]");
+            Log.i(TAG, "camera bound 4:3, focalMm=" + baseFocalMm + " zoom=" + minZoom + ".." + maxZoom);
             // 相机就绪后就把预录滚起来（仅拍照模式 + 开了动态照片）
             main.postDelayed(this::startRingRecord, 500);
         } catch (Throwable t) {
