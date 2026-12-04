@@ -1482,28 +1482,60 @@ public class CloudAlbumActivity extends ComponentActivity {
         final boolean canDel = canDelete(it);
         final String[] acts;
         if (it.hasVideo()) {
-            // 已有视频：保留播放，并允许挑一段新视频替换（服务端走同一 attach 接口）
+            // 视频作品：重命名 / 播放 / 更改视频 / 打印 / 回收站
             acts = canDel
-                    ? new String[]{"播放视频", "更改视频", "申请打印这一张", "移至回收站"}
-                    : new String[]{"播放视频", "更改视频", "申请打印这一张"};
+                    ? new String[]{"重命名", "播放视频", "更改视频", "申请打印这一张", "移至回收站"}
+                    : new String[]{"重命名", "播放视频", "更改视频", "申请打印这一张"};
         } else {
             // 没有视频时不再隐藏这个位置：改成「上传视频」，把视频挂到这条作品上
             acts = canDel
-                    ? new String[]{"上传视频", "申请打印这一张", "移至回收站"}
-                    : new String[]{"上传视频", "申请打印这一张"};
+                    ? new String[]{"重命名", "上传视频", "申请打印这一张", "移至回收站"}
+                    : new String[]{"重命名", "上传视频", "申请打印这一张"};
         }
 
         Dialogs.items(this, "照片详情", box, acts, (d, which) -> {
-            if (it.hasVideo()) {
-                if (which == 0) playVideo(it);
-                else if (which == 1) pickVideoFor(it);
-                else if (canDel && which == 3) confirmDeleteOne(it);
+            if (which == 0) {
+                renameOne(it);
+            } else if (it.hasVideo()) {
+                if (which == 1) playVideo(it);
+                else if (which == 2) pickVideoFor(it);
+                else if (canDel && which == acts.length - 1) confirmDeleteOne(it);
                 else printSelectedOne(it);
             } else {
-                if (which == 0) pickVideoFor(it);
-                else if (canDel && which == 2) confirmDeleteOne(it);
+                if (which == 1) pickVideoFor(it);
+                else if (canDel && which == acts.length - 1) confirmDeleteOne(it);
                 else printSelectedOne(it);
             }
+        });
+    }
+
+    /** 作品详情里的重命名：改的是服务端 items.title，Web 端刷新后看到同一个名字 */
+    private void renameOne(Backend.RemoteItem it) {
+        EditText input = Dialogs.input(this, "新的作品名称", it.displayName(), false);
+        Dialogs.content(this, "重命名作品", input, "保存", "取消", d -> {
+            d.dismiss();
+            final String name = input.getText().toString().trim();
+            if (name.isEmpty()) {
+                toast("名称不能为空");
+                return;
+            }
+            if (name.codePointCount(0, name.length()) > 120) {
+                toast("名称最多 120 字");
+                return;
+            }
+            toast("正在保存…");
+            pool.execute(() -> {
+                String err = backend.renameItem(it.id, name);
+                postIfAlive(() -> {
+                    if (err != null) {
+                        toast(err);
+                        return;
+                    }
+                    it.title = name;
+                    toast("已重命名");
+                    load();
+                });
+            });
         });
     }
 

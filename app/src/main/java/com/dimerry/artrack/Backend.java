@@ -525,6 +525,9 @@ public class Backend {
             }
             JSONObject body = new JSONObject();
             body.put("imageName", imageName);
+            // 默认名与 Web 端一致：上传时间 yyyy-MM-dd HH:mm:ss（本地时区）。
+            // 以前不带 title，服务端兜底成 UTC 时间；现在两端都显式给同一个格式。
+            body.put("title", defaultTitle());
             Trace.log("Upload", "items body=" + body);
             if (videoName != null && !videoName.isEmpty()) body.put("videoName", videoName);
             String sha = cleanName(img.optString("sha256", ""));
@@ -580,6 +583,31 @@ public class Backend {
         } catch (Throwable t) {
             Log.w(TAG, "attach video failed", t);
             return "视频上传失败：" + t.getClass().getSimpleName();
+        }
+    }
+
+    /** 统一的作品默认名：上传时间 yyyy-MM-dd HH:mm:ss（本地时区，与 Web 端 now_title() 一致） */
+    private static String defaultTitle() {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
+    /**
+     * 修改作品标题（PATCH /api/v1/items/{id}）。
+     * 成功返回 null，失败返回可展示原因。
+     */
+    public String renameItem(String itemId, String title) {
+        if (itemId == null || itemId.isEmpty()) return "缺少作品 id";
+        String t = title == null ? "" : title.trim();
+        if (t.isEmpty()) return "名称不能为空";
+        if (t.codePointCount(0, t.length()) > 120) return "名称最多 120 字";
+        try {
+            JSONObject body = new JSONObject();
+            body.put("title", t);
+            return write("PATCH", "/api/v1/items/" + encode(itemId), body);
+        } catch (Throwable e) {
+            Log.w(TAG, "rename failed", e);
+            return "重命名失败：" + e.getClass().getSimpleName();
         }
     }
 
