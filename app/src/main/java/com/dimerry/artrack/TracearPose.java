@@ -37,6 +37,14 @@ final class TracearPose {
     /** 上一渲染帧的四元数，用于半程 slerp（跨分析帧保持）。 */
     private double[] renderQ;
 
+    /** Web SDK 同款：用原始 pose 的帧间位移算 EMA，驱动 filtered/raw 混合。 */
+    private double emaSpeed;
+    private double emaAngSpeed;
+    private boolean hasPrevRaw;
+    private long prevCaptureMs;
+    private final double[] prevRawQ = new double[4];
+    private final double[] prevRawT = new double[3];
+
     // 复用缓冲，避免每个 vsync 分配。
     private final double[] baseQ = new double[4];
     private final double[] baseT = new double[3];
@@ -78,9 +86,31 @@ final class TracearPose {
             reset();
             return;
         }
-        if (sr.storeIdx != storeIdx || !valid) renderQ = null;
+        if (sr.storeIdx != storeIdx || !valid) {
+            renderQ = null;
+            emaSpeed = 0;
+            emaAngSpeed = 0;
+            hasPrevRaw = false;
+        }
+        // 瞬时速度必须来自 RAW 连续帧：滤波速度落后于运动起点；
+        // 再对瞬时速度做 EMA，静止时单帧噪声不会把 alpha 顶起来。
+        long poseTs = sr.poseMs > 0 ? sr.poseMs : sr.tsMs;
+        if (hasPrevRaw && poseTs > prevCaptureMs && poseTs - prevCaptureMs < 500) {
+            double dt = Math.max((poseTs - prevCaptureMs) / 1000.0, 1e-3);
+            double instSpeed = dist(sr.rawT, prevRawT) / dt;
+            double instAng = quatAngle(sr.rawQ, prevRawQ) / dt;
+            emaSpeed += 0.35 * (instSpeed - emaSpeed);
+            emaAngSpeed += 0.35 * (instAng - emaAngSpeed);
+        } else {
+            emaSpeed = 0;
+            emaAngSpeed = 0;
+        }
+        copy(sr.rawT, prevRawT);
+        copy(sr.rawQ, prevRawQ);
+        prevCaptureMs = poseTs;
+        hasPrevRaw = true;
         storeIdx = sr.storeIdx;
-        captureMs = sr.tsMs;
+        captureMs = poseTs;
         frameW = sr.frameW;
         frameH = sr.frameH;
         targetW = sr.targetW;
@@ -102,6 +132,9 @@ final class TracearPose {
         valid = false;
         storeIdx = -1;
         renderQ = null;
+        hasPrevRaw = false;
+        emaSpeed = 0;
+        emaAngSpeed = 0;
     }
 
     /**
@@ -153,8 +186,8 @@ final class TracearPose {
 
         // 1) 速度自适应的 filtered/raw 混合
         double alphaSpeed = Math.max(
-                smoothstep(length(v), 0.1, 0.5),
-                smoothstep(length(w), 0.15, 0.8));
+                smoothstep(emaSpeed, 0.1, 0.5),
+                smoothstep(emaAngSpeed, 0.15, 0.8));
         double dp = dist(rt, t) / Math.max(Math.abs(t[2]), 0.2);
         double dq = quatAngle(q, rq);
         double alpha = Math.max(alphaSpeed, smoothstep(dp, 0.004, 0.02));

@@ -75,6 +75,9 @@ final class TracearScanner {
         int rawH;
         int rotation;
         long tsMs;
+        /** 分析帧交付时刻（elapsedRealtime），渲染期外推用它代替曝光时刻，
+         *  和 Web SDK 的 msg.timestamp 语义一致（相机管线延迟不再被重复补偿）。 */
+        long poseMs;
         long arriveMs;
         long latencyMs;
         int scanned;

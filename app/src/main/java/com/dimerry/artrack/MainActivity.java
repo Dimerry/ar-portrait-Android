@@ -2415,8 +2415,8 @@ public class MainActivity extends ComponentActivity {
             tracking = true;
             float[] focusQuad = captureQuad(sr, vw, vh);
             if (focusQuad != null) nudgeFocus(focusQuad, inliers);
-            // 先画一帧采集时刻的位姿，渲染循环从下一个 vsync 开始外推
-            drawPose(sr.tsMs);
+            // 不在分析帧里额外 draw：渲染循环每个 vsync 只调用一次 poseAt，
+            // 否则四元数半程 slerp 会在 30Hz 分析帧上多走一步，形成周期性抖动。
             startRenderLoop();
             overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
             drew = true;
@@ -2441,7 +2441,7 @@ public class MainActivity extends ComponentActivity {
                     stopVideo();
                     overlayView.setTexture(null);
                 }
-                drawPose(now);
+                startRenderLoop();
                 overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
             } else {
                 clearTracked();
