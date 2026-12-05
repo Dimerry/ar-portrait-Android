@@ -32,6 +32,9 @@ TRACEAR_ABIS=arm64-v8a bash tools/build-tracear.sh
 The script sources `tools/env.sh`, finds the NDK, sets the per-target linker
 (`aarch64-linux-android24-clang` / `armv7a-linux-androideabi24-clang`), runs
 Cargo, strips and copies to `app/src/main/jniLibs/<abi>/libtracear.so`.
+aarch64 builds add `-C target-feature=+neon`; `TRACEAR_CPU=cortex-a76` is an
+optional local codegen experiment (not the default, to stay compatible with all
+ARMv8 devices).
 
 `app/build.gradle` also declares a `buildTracearNative` task wired to
 `preBuild`: a normal Gradle build produces the `.so` if the Rust sources or
@@ -62,12 +65,15 @@ corner error and timing without needing a printed target.
 | `nativeCompileArgb(argb, w, h)` | marker compiler (`.tracear` v2) |
 | `nativeMarkerSize(handle, idx)` | marker pixel dimensions |
 | `nativeSetMaxTracked/MaxPerFrame` | scheduling (Android uses 1 / 4) |
-| `nativeProcessY(...)` | one camera frame from its Y (luma) plane |
+| `nativeProcessY(...)` | one camera frame from a Java `byte[]` Y plane (tests/fallback) |
+| `nativeProcessYBuffer(...)` | zero-copy direct `ByteBuffer` Y plane, rotates/grayscales in one pass |
 | `nativeReset` | drop tracking/filter state |
 
-`nativeProcessY` takes the Y plane with its row stride, a clockwise display
-rotation (`0/90/180/270`), and output dimensions. Rotation and area-resize
-happen in Rust, so the Java side does not need an OpenCV Mat for this path.
+`nativeProcessYBuffer` takes the direct Y plane with its row stride, a
+clockwise display rotation (`0/90/180/270`), and output dimensions. Rotation
+and area-resize happen in Rust, so the Java side does not need an OpenCV Mat
+or a Java `byte[]` copy for the camera path. The Android app requests a
+640×480 analysis stream and caps the processed long side at 640.
 The returned buffer is `37` doubles per loaded marker:
 
 ```text

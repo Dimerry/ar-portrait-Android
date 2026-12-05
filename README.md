@@ -164,15 +164,15 @@ bash tools/test-tracear-host.sh
 
 本地库里没有的目标需要先「同步目标库」把云端作品下载到本地；识别、锁定与播放全部在端侧完成，不依赖服务端模型。
 
-## TraceAR Rust 内核与 6DoF 渲染（1.2.1-exp6）
+## TraceAR Rust 内核与 6DoF 渲染（1.2.1-exp7）
 
 目标识别与位姿全部由 [TraceAR](https://github.com/CagKebabi/TraceAR) 的 Rust 核心完成：编译成 `libtracear.so`，由 JNI 直接调用，**不经过 WASM/WebView**，APK 已移除 OpenCV 与全部旧追踪代码。
 
 - **组成**：`native/tracear-core/` 是上游 0.2.1 的原样拷贝（MIT）；`native/src/lib.rs` 只做 JNI 类型转换；`TracearScanner` 负责目标编译/缓存与逐帧 Y 平面；`TracearPose` 负责 6DoF 渲染期外推；`OverlayView`/`VideoGlView` 只消费投影后的四角。
 - **目标编译**：同步/上传入库后，后台把目标图缩到 640 长边编译成 `.tracear`，缓存到 `files/targets/.tracear/<文件>.<长度>.<mtime>.s640.tracear`；目标库版本变化自动重建，旧缓存自动清理。
-- **逐帧路径**：分析线程把 CameraX Y 平面（含 rowStride）和显示旋转角交给 native；旋转、面积缩放、检测/跟踪、单应、6DoF pose 与 SE(3) 滤波都在 Rust 里完成，返回每目标 37 个 double（status、单应、内点/质量、滤波/原始 pose、速度/角速度/群延迟、焦距比）。
+- **逐帧路径**：扫描模式直接请求 **640×480** 分析流；CameraX 的 direct Y 平面经 `nativeProcessYBuffer` 零拷贝进 Rust，旋转/灰度在**同一遍**里完成，不再先建未旋转灰度图再 `rotate()`。检测/跟踪、单应、6DoF pose 与 SE(3) 滤波都在 Rust 里完成，返回每目标 37 个 double（status、单应、内点/质量、滤波/原始 pose、速度/角速度/群延迟、焦距比）。
 - **渲染路径**：`TracearPose` 按采集时间戳缓存 pose；每个 vsync 按 `poseAt` 语义做「速度自适应 filtered/raw 混合 → 线速度外推 → 四元数半程 slerp」，再用 `focalRatio + 帧尺寸` 把标记平面四角投影到 View；视频和追踪框都吃这个 pose 投影。**旧的 QuadSmoother、陀螺仪预测、单应四边形链路已全部删除。**
-- **调度**：`maxTracked=1`（一张照片播放一段视频），丢失时每帧最多尝试 4 个目标；命中即锁定该目标并加载视频。
+- **调度**：`maxTracked=1`（一张照片播放一段视频），丢失时每帧最多尝试 4 个目标；命中即锁定该目标并加载视频。分析线程抬到 `THREAD_PRIORITY_DISPLAY`，避免 CV 被 UI/解码挤到小核。
 - **自检**：设置 → 关于 → **TraceAR 自检**，生成纹理 → 编译 `.tracear` → 合成帧 → 调真实 `.so`，同时显示单应与 6DoF pose 投影误差。
 
 真机实测（Redmi K20 Pro，Android 11，arm64-v8a）：
@@ -180,10 +180,13 @@ bash tools/test-tracear-host.sh
 | 项目 | 结果 |
 | --- | --- |
 | 自检（480×360 标记，960×720 帧） | 单应误差 **0.49 px**，**6DoF pose 投影误差 0.42 px**，检测 28.8 ms |
-| 真机相机（打印照片，600×800 rot=90，1 个目标） | 稳定 `tracked`，内点 16–18，单帧 **9–14 ms**，位姿 z≈1.2 |
+| 真机相机（打印照片，640×480 输入，480×640 输出，1 个目标） | 稳定 `tracked`，内点 17–23，native **4.6–11 ms**（中位约 7 ms），整帧 5–12 ms |
+| 优化前（600×800 输出） | native 7.6 ms，整帧 9–14 ms |
 | 真机叠加 | 测试视频按 pose 投影的透视四边形播放，追踪框与画面同步 |
 | 桌面 JNI 合成序列 | 首帧 0.5 px；跟踪帧 2–3 ms，误差 < 1 px |
 | APK 体积 | 42 MB → **5.6 MB**（移除 OpenCV） |
+
+**性能说明**：Web SDK 默认 640 长边、Y 平面 transfer + wasm SIMD；Android 现在也用 640，并改成 direct buffer + 单遍旋转，但仍有 JNI 边界、CameraX 旋转/灰度转换和手机 CPU 调度差异。Web README 的 2.5 ms 是 worker 内 CV 时间；Android 同分辨率 native 约 5–8 ms，属于可接受但仍未完全追平的差距。`TRACEAR_CPU=cortex-a76` 可做本地 codegen 实验，但默认不按特定 CPU 编译，以免在老 ARMv8 设备上生成不兼容指令。
 
 **已知限制**：当前位姿投影以「标记宽 = 1」为物理单位，不输出米制尺度；真实打印照片的完整回归（直接用原图文件编译目标，而不是用相机画面裁剪验证）建议再跑一轮；首次把大目标库编译成 `.tracear` 有一次性的后台开销；只打包 `arm64-v8a` / `armeabi-v7a`。
 
@@ -306,7 +309,7 @@ adb install -r ar-portrait-<versionName>.apk
 
 > 例外：README 等文档更新可直接提交到 `main`（不含代码）。
 
-主线版本 **1.2.0**（versionCode 62）；当前实验构建 **1.2.1-exp6**（versionCode 68）。包名 `com.dimerry.artrack`，ABI `arm64-v8a` / `armeabi-v7a`。
+主线版本 **1.2.0**（versionCode 62）；当前实验构建 **1.2.1-exp7**（versionCode 69）。包名 `com.dimerry.artrack`，ABI `arm64-v8a` / `armeabi-v7a`。
 
 ## 开源项目与参考
 

@@ -63,11 +63,14 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
             sr.latencyMs = System.currentTimeMillis() - t0;
             if (frameCount++ % 60 == 0) {
                 Log.d(TAG, "tracear frame " + sr.frameW + "x" + sr.frameH
+                        + " raw=" + sr.rawW + "x" + sr.rawH
                         + " rot=" + rotation + " ready=" + sr.engineReady
                         + " hit=" + sr.storeIdx + " tracked=" + sr.tracked
-                        + " inliers=" + sr.result.inliers + " q=" + sr.quality
+                        + " inliers=" + sr.result.inliers + "/" + sr.result.matches
+                        + " q=" + sr.quality
                         + " markers=" + scanner.markerCount()
-                        + " " + (System.currentTimeMillis() - t0) + "ms");
+                        + " native=" + sr.stats.nativeMs
+                        + " total=" + (System.currentTimeMillis() - t0) + "ms");
             }
             listener.onTrack(sr);
         } catch (Throwable t) {
