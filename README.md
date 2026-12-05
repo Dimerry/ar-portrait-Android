@@ -2,7 +2,7 @@
 
 把纸质照片变成动态影像的家庭 AR 相册客户端：相机对准照片，端侧实时识别并锁定，命中后在取景器原位叠加一段随透视变化的视频。
 
-纯原生 Android：CameraX 采集，OpenCV ORB 做多目标识别，锁定后改用 LK 光流 + 单应性持续跟踪，MediaCodec 硬解视频，OpenGL ES 按追踪四边形做透视贴图。识别、跟踪与叠加都在端侧完成，不依赖网络；云端素材库、家庭共享、回收站、打印需要连接 ar-portrait 服务端；应用内更新走 GitHub Releases，不依赖服务端。纯本地场景可使用 `offline` 分支的离线版。
+纯原生 Android：CameraX 采集，TraceAR Rust 核心（JNI）做目标识别、6DoF 位姿解算与 SE(3) 滤波，MediaCodec 硬解视频，OpenGL ES 按位姿投影做透视贴图。识别、跟踪与叠加都在端侧完成，不依赖网络；云端素材库、家庭共享、回收站、打印需要连接 ar-portrait 服务端；应用内更新走 GitHub Releases，不依赖服务端。纯本地场景可使用 `offline` 分支的离线版。
 
 ---
 
@@ -25,9 +25,9 @@
 | 模块 | 能力 |
 |---|---|
 | 相机 | CameraX 预览 / 拍照 / 录像；跟随横竖屏；变焦；点按对焦；前后摄切换；闪光灯与手电 |
-| 识别 | ORB 多目标同时扫描（多目标描述子合并成一次近邻搜索），已锁定目标优先、其余轮转分摊；锁定后在高分辨率 ROI 上跑 LK 光流 + 单应；每帧用模板相关系数校验，连续看不准才重扫；空闲时自动降到 10fps 扫描 |
-| 观感 | 位姿按相机采集时间戳对齐，渲染线程用陀螺仪把四边形推到上屏时刻，减少走动时的拖影 |
-| 叠加 | MediaCodec 硬解 → SurfaceTexture → OpenGL ES 透视贴图；四边形卡尔曼平滑；透明背景只画四边形内区域；本地文件直接播，远程地址边下边播 |
+| 识别 | TraceAR Rust 核心：FAST+BRIEF 多尺度检测、帧间亚像素 patch 跟踪、单应、6DoF 平面位姿与 SE(3) One Euro 滤波；锁定后不再重扫，丢失时每帧最多尝试 4 个目标 |
+| 观感 | 6DoF 位姿按相机采集时间戳对齐；渲染线程用滤波速度把位姿外推到显示时刻，四元数做半程 slerp，不再依赖陀螺仪或四边形平滑 |
+| 叠加 | MediaCodec 硬解 → SurfaceTexture → OpenGL ES；视频平面四角由 pose+K 透视投影得到；透明背景只画四边形内区域；本地文件直接播，远程地址边下边播 |
 | 目标库 | 端侧多目标库（原图 + 行文本索引 + 缩略图 LruCache）；云端素材同步入库；命中即播该目标关联的视频 |
 | 拍摄 | 短按拍照；长按录像 20 秒（固定 4:3、录环境音）；动态照片合成（Motion Photo）；上传前自动拆分动态照片、HEIC 转 JPEG |
 | 比例 | 成片 1:1 / 2:3 / 3:4 / 16:9，取景框同步；视频导出按比例重编码 |
@@ -49,9 +49,8 @@
   CameraX Preview ─────►│ GlPreviewView ──► OverlayView（追踪框）                    │
                         │                                                           │
   CameraX Analysis ────►│ TrackerAnalyzer ──► TracearScanner ──JNI──► libtracear.so │
-                        │        │              （Rust 检测 + 亚像素跟踪）            │
-                        │        └─ 未就绪/关闭时回退 FeatureMatcher（ORB + LK）      │
-                        │                              └──► QuadSmoother（卡尔曼）   │
+                        │        │          （检测/跟踪 + 6DoF pose + SE(3) 滤波）  │
+                        │        └─ TracearPose：按显示时刻外推 ──► 投影四角        │
                         │                                                           │
   MP4 / 云端视频 ──────►│ VideoOverlay ──► MediaCodec ──► SurfaceTexture             │
                         │                                 └──► VideoGlView（GL 贴图）│
@@ -63,8 +62,8 @@
 
 - 语言与构建：Java 17、Gradle 8.13、Android Gradle Plugin 8.5.2；minSdk 24（Android 7.0），targetSdk 34
 - 相机：CameraX 1.3.4（core / camera2 / lifecycle / video）
-- 视觉（默认）：TraceAR Rust 核心（`native/`，FAST + BRIEF 检测、帧间亚像素 patch 跟踪、单应/位姿/SE(3) 滤波），编译为 `libtracear.so`，经 JNI 直接调用，不经过 WASM/WebView
-- 视觉（回退）：OpenCV 4.10.0 —— ORB 特征、`batchDistance` Hamming 近邻、RANSAC 单应、`calcOpticalFlowPyrLK` 前后向光流校验；追踪内核放在 `core/`，App 与离线基准编译同一份源码
+- 视觉：TraceAR Rust 核心（`native/`，FAST + BRIEF 检测、帧间亚像素 patch 跟踪、单应、6DoF 平面位姿、SE(3) One Euro 滤波），编译为 `libtracear.so`，经 JNI 直接调用，不经过 WASM/WebView；**APK 不再包含 OpenCV**
+- 渲染：`TracearPose` 用滤波位姿 + 速度在显示时刻做外推/投影；`OverlayView` 画 pose 投影框，`VideoGlView` 按同一四角做 GL 透视贴图
 - 渲染：MediaCodec 硬解 + SurfaceTexture（OES 外部纹理）+ OpenGL ES 2.0
 - 网络与数据：`HttpURLConnection` + `org.json`，无第三方网络/JSON 库；本地 JSON/行文本索引，无数据库依赖
 
@@ -78,13 +77,12 @@
 │       ├── AndroidManifest.xml     相机 / 录音 / 网络 / 安装 APK 权限
 │       ├── java/com/dimerry/artrack/
 │       │   ├── MainActivity.java       相机预览、拍摄、识别调度、主界面
-│       │   ├── TrackerAnalyzer.java    CameraX 适配层：YUV→灰度、TraceAR/OpenCV 分路
+│       │   ├── TrackerAnalyzer.java    CameraX 适配层：Y 平面 + 时间戳 → TraceAR
+│       │   ├── TracearPose.java        6DoF pose + SE(3) 速度的渲染期外推/投影
 │       │   ├── TracearNative.java      libtracear.so 的 JNI 声明
 │       │   ├── TracearScanner.java     目标编译/缓存、逐帧 Y 平面、结果→ScanResult
 │       │   ├── TracearSelfTest.java    端侧自检（无需相机/实体照片）
-│       │   ├── GyroPredictor.java      陀螺仪积分 + 渲染期姿态预测
 │       │   ├── CameraIntrinsics.java   从 Camera2 特性取像素焦距
-│       │   ├── FeatureMatcher.java     多目标 ORB 识别与单应定位
 │       │   ├── Mats.java               Bitmap → 灰度 Mat
 │       │   ├── OverlayView.java        取景框、追踪框绘制
 │       │   ├── VideoOverlay.java       叠加视频解码调度与边下边播
@@ -104,17 +102,10 @@
 │       │   ├── UploadKit.java          系统相册选择与 MIME 推断
 │       │   └── ...                     崩溃日志、图标、对话框等 UI 工具
 │       └── res/                    图标、主题、FileProvider 路径
-├── core/src/main/java/com/dimerry/artrack/   追踪内核（纯 Java，无 Android 依赖）
-│   ├── TrackerEngine.java        分相调度：跟踪态跳过匹配帧、空闲降频
-│   ├── FeatureMatcher.java       ORB 多目标识别 + 光流跟踪 + 模板校验
-│   ├── TemplateRefiner.java      角点精化（cornerSubPix / 线拟合）
-│   ├── QuadSmoother.java         追踪四边形自适应低通
-│   └── RotationMath.java         陀螺仪预测用的旋转数学
 ├── native/                         TraceAR Rust 核心 + JNI（见 native/README.md）
 │   ├── tracear-core/               上游 0.2.1（MIT，保持未修改）
 │   ├── src/lib.rs                  JNI 导出：编译标记、Y 平面处理、37 doubles 结果
 │   └── tests/.../TracearHostSmoke.java  桌面 JNI 冒烟
-├── bench/                          离线回放基准（桌面 JVM + OpenCV，见 bench/README.md）
 ├── tools/
 │   ├── setup-android-build.sh      幂等安装 JDK 17 / SDK 34 / Gradle 8.13
 │   ├── env.sh                      固定工具链环境变量
@@ -173,54 +164,36 @@ bash tools/test-tracear-host.sh
 
 本地库里没有的目标需要先「同步目标库」把云端作品下载到本地；识别、锁定与播放全部在端侧完成，不依赖服务端模型。
 
-## TraceAR Rust 内核（实验，1.2.1-exp5）
+## TraceAR Rust 内核与 6DoF 渲染（1.2.1-exp6）
 
-扫描模式新增可选的 TraceAR 引擎：把上游 [TraceAR](https://github.com/CagKebabi/TraceAR) 的 Rust 追踪核心编译成 `libtracear.so`，由 JNI 直接调用，**不经过 WASM/WebView**。
+目标识别与位姿全部由 [TraceAR](https://github.com/CagKebabi/TraceAR) 的 Rust 核心完成：编译成 `libtracear.so`，由 JNI 直接调用，**不经过 WASM/WebView**，APK 已移除 OpenCV 与全部旧追踪代码。
 
-- **组成**：`native/tracear-core/` 是上游 0.2.1 的原样拷贝（MIT）；`native/src/lib.rs` 只做 JNI 类型转换；`TracearScanner` 负责目标编译/缓存与逐帧 Y 平面，输出直接映射成现有 `FeatureMatcher.ScanResult`，因此叠加视频、四边形平滑、陀螺仪预测、对焦逻辑都不用改。
-- **开关**：设置 → 拍摄 → **识别引擎**。默认 `TraceAR · Rust（实验）`，可切回 `OpenCV（原）`；目标库重建/标记编译期间自动回退 OpenCV，native 库缺失或 ABI 不支持时也会回退。
-- **目标编译**：同步/上传入库后，后台把目标图缩到 640 长边编译成 `.tracear`，缓存到 `files/targets/.tracear/<文件>.<长度>.<mtime>.s640.tracear`；目标库版本变化会自动重建，旧缓存自动清理。
-- **逐帧路径**：分析线程把 CameraX 的 Y 平面（含 rowStride）和显示旋转角交给 native；旋转、面积缩放、检测/跟踪、单应计算都在 Rust 里完成，返回每目标 37 个 double（status、3×3 单应、内点/质量、pose/速度、焦距比）。
-- **调度**：`maxTracked=1`（一张照片播放一段视频，和现有产品语义一致）、丢失时每帧最多尝试 4 个目标。
-- **自检**：设置 → 关于 → **TraceAR 自检**，无需相机或实体照片：生成纹理 → 编译 `.tracear` → 合成带透视的帧 → 调真实 `.so`，显示状态/角点误差/耗时。
+- **组成**：`native/tracear-core/` 是上游 0.2.1 的原样拷贝（MIT）；`native/src/lib.rs` 只做 JNI 类型转换；`TracearScanner` 负责目标编译/缓存与逐帧 Y 平面；`TracearPose` 负责 6DoF 渲染期外推；`OverlayView`/`VideoGlView` 只消费投影后的四角。
+- **目标编译**：同步/上传入库后，后台把目标图缩到 640 长边编译成 `.tracear`，缓存到 `files/targets/.tracear/<文件>.<长度>.<mtime>.s640.tracear`；目标库版本变化自动重建，旧缓存自动清理。
+- **逐帧路径**：分析线程把 CameraX Y 平面（含 rowStride）和显示旋转角交给 native；旋转、面积缩放、检测/跟踪、单应、6DoF pose 与 SE(3) 滤波都在 Rust 里完成，返回每目标 37 个 double（status、单应、内点/质量、滤波/原始 pose、速度/角速度/群延迟、焦距比）。
+- **渲染路径**：`TracearPose` 按采集时间戳缓存 pose；每个 vsync 按 `poseAt` 语义做「速度自适应 filtered/raw 混合 → 线速度外推 → 四元数半程 slerp」，再用 `focalRatio + 帧尺寸` 把标记平面四角投影到 View；视频和追踪框都吃这个 pose 投影。**旧的 QuadSmoother、陀螺仪预测、单应四边形链路已全部删除。**
+- **调度**：`maxTracked=1`（一张照片播放一段视频），丢失时每帧最多尝试 4 个目标；命中即锁定该目标并加载视频。
+- **自检**：设置 → 关于 → **TraceAR 自检**，生成纹理 → 编译 `.tracear` → 合成帧 → 调真实 `.so`，同时显示单应与 6DoF pose 投影误差。
 
 真机实测（Redmi K20 Pro，Android 11，arm64-v8a）：
 
 | 项目 | 结果 |
 | --- | --- |
-| 自检（480×360 标记，960×720 帧） | status=1，角点最大误差 **0.49 px**，检测 **28.9–30.7 ms** |
-| 扫描模式（1 个目标，600×800 rot=90，无命中） | **14–17 ms/帧**，native 库与标记均正常加载 |
-| 桌面 JNI 合成序列 | 首帧检测 0.5 px，跟踪帧 **2–3 ms**、角点误差 < 1 px |
+| 自检（480×360 标记，960×720 帧） | 单应误差 **0.49 px**，**6DoF pose 投影误差 0.42 px**，检测 28.8 ms |
+| 真机相机（打印照片，600×800 rot=90，1 个目标） | 稳定 `tracked`，内点 16–18，单帧 **9–14 ms**，位姿 z≈1.2 |
+| 真机叠加 | 测试视频按 pose 投影的透视四边形播放，追踪框与画面同步 |
+| 桌面 JNI 合成序列 | 首帧 0.5 px；跟踪帧 2–3 ms，误差 < 1 px |
+| APK 体积 | 42 MB → **5.6 MB**（移除 OpenCV） |
 
-**已知限制**：在当前实验包里只用了单应，还没有把 TraceAR 的 6DoF pose/滤波接到渲染上；真实打印照片的相机回归尚未完成（合成帧 + 真机 JNI + 扫描链路已验证）；首次把大目标库编译成 `.tracear` 有一次性的后台开销；只打包 `arm64-v8a` / `armeabi-v7a`。
+**已知限制**：当前位姿投影以「标记宽 = 1」为物理单位，不输出米制尺度；真实打印照片的完整回归（直接用原图文件编译目标，而不是用相机画面裁剪验证）建议再跑一轮；首次把大目标库编译成 `.tracear` 有一次性的后台开销；只打包 `arm64-v8a` / `armeabi-v7a`。
 
-## 追踪参数与离线基准
+## 位姿/坐标约定
 
-追踪的可调参数集中在 `core/.../TrackParams.java`，默认值不是拍脑袋定的，而是
-`bench/` 里同一段合成序列上扫出来的（场景含运动模糊、噪声、高光、遮挡与出框）：
-
-| 场景 | 改动前 | 当前默认 |
-| --- | --- | --- |
-| 常规手持，四角误差 RMSE / 最大值 | 1.84 / 7.15 px | **1.07 / 2.53 px** |
-| 强模糊 + 强透视 + 短暂出框 | 3.75 / 18.03 px | **2.87 / 13.48 px** |
-| 10 目标扫描（画面无匹配） | 13.17 ms/帧 | **7.31 ms/帧**（约 -45%） |
-| 空闲扫描处理帧数（10 秒） | 300 帧 | **109 帧**（约 -64%） |
-| 目标只占画面宽 30% 时的锁定率 | 63/142 | **167/180** |
-| 目标只占画面宽 15% 时的锁定率 | 0（认不出） | **69/180** |
-
-结论性的两点：
-
-- 固定"每 40 帧重播种一次"本身在注入误差，改成"模板相关系数连续 3 帧低于阈值才重扫"后
-  误差降了四成；`reseedEvery` 只保留作兜底。
-- 线拟合角点精化保留可开关（`refineMode=LINES/AUTO`）；ECC 模板对齐实测同样没有收益，
-  已从代码删除，只保留 `computeECC` 作模板相关评分（详见 `bench/README.md`）。
-- 识别距离靠"多尺度模板 + 远距离自适应抬分辨率"：模板额外存一份 12 层金字塔描述子，
-  搜索超过 400ms 没命中就把匹配分辨率抬到 960 并先细后粗地试。约 30% 画面宽以下原本
-  完全认不出，现在 12%~15% 仍能锁定，代价是扫描帧约 15ms、每个目标多 48KB 描述子。
-
-```bash
-cd bench && ./setup.sh && ./run.sh --profile=legacy,new --frames=300
-```
+- object 坐标：标记中心为原点，X 右、Y 上、Z 指向观察者；标记宽 = 1。
+- camera 坐标：OpenCV 约定，X 右、Y 下、Z 前；`poseT.z > 0` 才是可见目标。
+- 渲染投影：`u = fx * x / z + cx`，`v = fy * y / z + cy`；`fx = fy = focalRatio * 长边`，主点在帧中心。
+- 前端摄像头分析帧不镜像，显示时翻转 x；后置不翻转。
+- 分析帧时间戳统一到 `elapsedRealtime`；渲染循环按当前 `elapsedRealtime` 外推。
 
 ## 后端接口
 
@@ -333,18 +306,18 @@ adb install -r ar-portrait-<versionName>.apk
 
 > 例外：README 等文档更新可直接提交到 `main`（不含代码）。
 
-当前版本 **1.2.0**（versionCode 62），标签 `v1.2.0` 打在 `main` 上；实验构建版本为 `1.2.1-exp<N>`（领先主线 `0.0.1`，versionCode 需大于 62）。包名 `com.dimerry.artrack`，ABI `arm64-v8a` / `armeabi-v7a`。
+主线版本 **1.2.0**（versionCode 62）；当前实验构建 **1.2.1-exp6**（versionCode 68）。包名 `com.dimerry.artrack`，ABI `arm64-v8a` / `armeabi-v7a`。
 
 ## 开源项目与参考
 
 | 项目 | 用途 | 许可证 |
 |---|---|---|
 | [CameraX](https://developer.android.com/jetpack/androidx/releases/camera) | 相机预览、拍照、录像与分析 | Apache-2.0 |
-| [OpenCV](https://github.com/opencv/opencv) | ORB 特征、匹配、单应与光流 | Apache-2.0 |
+| [TraceAR](https://github.com/CagKebabi/TraceAR) | Rust 目标跟踪、6DoF pose、SE(3) 滤波 | MIT |
 | [AndroidX Activity](https://developer.android.com/jetpack/androidx/releases/activity) | Activity 与系统照片选择器 | Apache-2.0 |
 | [AndroidX ExifInterface](https://developer.android.com/jetpack/androidx/releases/exifinterface) | 拍摄方向与 EXIF 读取 | Apache-2.0 |
 | [Gradle](https://gradle.org/) / [AGP](https://developer.android.com/build) | 构建与打包 | Apache-2.0 |
 
 ## 许可证
 
-本项目以 MIT 许可证开源，见 [LICENSE](LICENSE)。APK 内含 AndroidX（Apache-2.0）与 OpenCV（Apache-2.0）等第三方组件，分别遵循其许可证。
+本项目以 MIT 许可证开源，见 [LICENSE](LICENSE)。APK 内含 AndroidX（Apache-2.0）、TraceAR（MIT）等第三方组件，分别遵循其许可证。

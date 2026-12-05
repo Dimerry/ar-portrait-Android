@@ -53,10 +53,6 @@ public class SettingsActivity extends ComponentActivity {
     private static final String TAG = "Settings";
     static final String PREFS = "artrack";
     static final String K_HEIF = "capture_heif";
-    /** 陀螺仪补偿：把上一帧位姿按实测转角推到预览末帧时刻 */
-    static final String K_PREDICT = "gyro_predict";
-    /** 陀螺补偿强度：把位姿往前推多少毫秒（0/20/40/60） */
-    static final String K_PRED_SPAN = "predict_span_ms";
     /** 旧版布尔值：叠加视频时是否画追踪框（仅用于迁移到 K_BORDER_MODE） */
     static final String K_BORDER_VIDEO = "border_with_video";
     /**
@@ -65,8 +61,6 @@ public class SettingsActivity extends ComponentActivity {
      */
     static final String K_BORDER_MODE = "border_mode";
     static final int BORDER_OFF = 0, BORDER_ON = 1, BORDER_ONLY = 2;
-    /** 识别引擎：true = TraceAR Rust 核心（实验），false = 原 OpenCV 内核 */
-    static final String K_TRACEAR = "tracear_engine";
 
     private Backend backend;
     private TargetStore store;
@@ -209,21 +203,8 @@ public class SettingsActivity extends ComponentActivity {
                             sp.edit().putBoolean(K_HEIF, !captureMotion()).apply();
                             refresh();
                         }),
-                row("识别引擎", tracearText(),
-                        tracearEnabled() && TracearScanner.available() ? UiKit.OK : null, v -> {
-                            sp.edit().putBoolean(K_TRACEAR, !tracearEnabled()).apply();
-                            refresh();
-                        }),
-                row("陀螺仪补偿", gyroPredict() ? "开启（扫视时四角更跟手）" : "关闭",
-                        gyroPredict() ? UiKit.OK : null, v -> {
-                            sp.edit().putBoolean(K_PREDICT, !gyroPredict()).apply();
-                            refresh();
-                        }),
-                row("补偿强度", predSpan() + " ms", null, v -> {
-                            int next = predSpan() >= 100 ? 0 : predSpan() + 20;
-                            sp.edit().putInt(K_PRED_SPAN, next).apply();
-                            refresh();
-                        }),
+                row("识别引擎", TracearScanner.available() ? "TraceAR · Rust · 6DoF" : "native 未加载",
+                        TracearScanner.available() ? UiKit.OK : null, null),
                 row("显示追踪框", borderText(), borderMode() == BORDER_OFF ? null : UiKit.OK, v -> {
                     // 三态循环：已关闭 → 已开启 → 仅追踪框 → 已关闭
                     int next = (borderMode() + 1) % 3;
@@ -327,10 +308,6 @@ public class SettingsActivity extends ComponentActivity {
         return sp.getBoolean(K_HEIF, false);
     }
 
-    private int predSpan() {
-        return sp.getInt(K_PRED_SPAN, 40);
-    }
-
     private int borderMode() {
         if (sp.contains(K_BORDER_MODE)) return sp.getInt(K_BORDER_MODE, BORDER_OFF);
         // 老版本只有布尔开关：迁移过来，别让用户重设一次
@@ -346,19 +323,6 @@ public class SettingsActivity extends ComponentActivity {
             default:
                 return "已关闭";
         }
-    }
-
-    private boolean gyroPredict() {
-        return sp.getBoolean(K_PREDICT, true);
-    }
-
-    private boolean tracearEnabled() {
-        return sp.getBoolean(K_TRACEAR, true);
-    }
-
-    private String tracearText() {
-        if (!TracearScanner.available()) return "不可用（回退 OpenCV）";
-        return tracearEnabled() ? "TraceAR · Rust（实验）" : "OpenCV（原）";
     }
 
     private int versionCode() {

@@ -21,7 +21,7 @@ final class TracearNative {
             System.loadLibrary("tracear");
             ok = true;
         } catch (Throwable ignored) {
-            // Older builds / unsupported ABIs simply fall back to OpenCV.
+            // Unsupported ABIs / missing .so: the app reports that scanning is unavailable.
         }
         LOADED = ok;
     }

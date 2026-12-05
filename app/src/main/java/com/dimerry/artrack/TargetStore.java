@@ -76,7 +76,7 @@ public class TargetStore {
     private final List<String> recent = new ArrayList<>();
     /** 磁盘索引的最后修改时间，用于跳过无变化的 reload */
     private volatile long indexMtime = -1;
-    /** 目标列表内容代次：新增/删除/重新加载都会递增，供 matcher 判断是否需要重建 */
+    /** 目标列表内容代次：新增/删除/重新加载都会递增，供 TraceAR 判断是否需要重建 */
     private long version;
 
     private TargetStore(Context c) {
@@ -165,7 +165,7 @@ public class TargetStore {
         }
     }
 
-    /** 最近命中的目标下标（最近在前）：建库后回填给 FeatureMatcher */
+    /** 最近命中的目标下标（最近在前），供界面/调试参考 */
     public synchronized int[] recentIndices() {
         List<Integer> out = new ArrayList<>();
         for (String fn : recent) {
@@ -327,7 +327,7 @@ public class TargetStore {
      * 目标库预热专用：只在下标校验时短暂持锁，解码放在锁外，
      * 这样多个构建线程可以并行解码，不会被 store 的监视器串行化。
      */
-    public Bitmap loadForMatcher(int idx) {
+    public Bitmap loadTarget(int idx) {
         File f;
         synchronized (this) {
             if (idx < 0 || idx >= items.size()) return null;
@@ -353,33 +353,6 @@ public class TargetStore {
             if (f.equals(items.get(i).file)) return i;
         }
         return -1;
-    }
-
-    /** ORB 特征缓存目录：纯派生数据，删掉只会让下次预热重算 */
-    public File orbCacheDir() {
-        File d = new File(dir, ".orb");
-        if (!d.exists()) d.mkdirs();
-        return d;
-    }
-
-    /** 某张目标对应的特征缓存文件 */
-    public File orbCacheFile(String targetFile) {
-        return new File(orbCacheDir(), targetFile + ".bin");
-    }
-
-    /** 删掉已经不在库里的缓存（换图/删目标后留下的孤儿） */
-    public synchronized void pruneOrbCache() {
-        File d = new File(dir, ".orb");
-        String[] fs = d.list();
-        if (fs == null) return;
-        java.util.HashSet<String> keep = new java.util.HashSet<>();
-        for (Item it : items) keep.add(it.file + ".bin");
-        for (String f : fs) {
-            if (!keep.contains(f)) {
-                //noinspection ResultOfMethodCallIgnored
-                new File(d, f).delete();
-            }
-        }
     }
 
     /** TraceAR 编译产物目录（纯派生数据，删掉只会下次重编译） */
