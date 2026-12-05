@@ -25,10 +25,6 @@ public class TargetStore {
 
     private static final String TAG = "TargetStore";
     private static final String INDEX = "index.txt";
-    /** 最近命中顺序（文件名，最近的在前），与目标库索引分开存，改坏也只丢"加速提示" */
-    private static final String RECENT = "recent.txt";
-    /** 最多记住多少个最近命中：够覆盖"来回对准几张照片"就够，太多了等于没优先 */
-    private static final int RECENT_MAX = 8;
 
     private static volatile TargetStore instance;
 
@@ -66,14 +62,10 @@ public class TargetStore {
             });
     /** 待执行的索引写入，新改动会取消上一次未开始的写入 */
     private ScheduledFuture<?> pendingWrite;
-    /** 待执行的最近列表写入 */
-    private ScheduledFuture<?> pendingRecent;
 
     private final Context ctx;
     private final File dir;
     private final List<Item> items = new ArrayList<>();
-    /** 最近命中过的目标文件名（最近的在前），用于下次启动时优先比对 */
-    private final List<String> recent = new ArrayList<>();
     /** 磁盘索引的最后修改时间，用于跳过无变化的 reload */
     private volatile long indexMtime = -1;
     /** 目标列表内容代次：新增/删除/重新加载都会递增，供 TraceAR 判断是否需要重建 */
@@ -83,7 +75,18 @@ public class TargetStore {
         this.ctx = c.getApplicationContext();
         this.dir = new File(ctx.getFilesDir(), "targets");
         if (!dir.exists()) dir.mkdirs();
+        // 1.2.1-exp5 及更早版本的 ORB/recent 派生缓存已经没人读：升级后就地清掉
+        purgeLegacyCaches();
         loadIndex();
+    }
+
+    private void purgeLegacyCaches() {
+        deleteRecursive(new File(dir, ".orb"));
+        File legacyRecent = new File(dir, "recent.txt");
+        if (legacyRecent.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            legacyRecent.delete();
+        }
     }
 
     /** 磁盘索引被其他进程/页面改写后，重新从磁盘加载（内容没变则直接返回） */
@@ -114,8 +117,6 @@ public class TargetStore {
         indexMtime = f.exists() ? f.lastModified() : 0L;
         items.clear();
         if (!f.exists()) {
-            // 索引没了（被清库/首次启动）：最近命中记录也一并作废
-            recent.clear();
             version++;
             return;
         }
@@ -141,87 +142,7 @@ public class TargetStore {
         } catch (Throwable t) {
             Log.w(TAG, "load index failed", t);
         }
-        loadRecent();
         version++;
-    }
-
-    // ---------------- 最近命中顺序 ----------------
-
-    /** 读回最近命中顺序；条目已被删除的直接跳过 */
-    private void loadRecent() {
-        recent.clear();
-        File f = new File(dir, RECENT);
-        if (!f.exists()) return;
-        try {
-            for (String line : readAll(f)) {
-                String fn = line.trim();
-                if (fn.isEmpty() || recent.contains(fn)) continue;
-                if (!new File(dir, fn).exists()) continue;
-                recent.add(fn);
-                if (recent.size() >= RECENT_MAX) break;
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "load recent failed", t);
-        }
-    }
-
-    /** 最近命中的目标下标（最近在前），供界面/调试参考 */
-    public synchronized int[] recentIndices() {
-        List<Integer> out = new ArrayList<>();
-        for (String fn : recent) {
-            int idx = indexOfFileName(fn);
-            if (idx < 0 || out.contains(idx)) continue;
-            out.add(idx);
-        }
-        int[] arr = new int[out.size()];
-        for (int i = 0; i < arr.length; i++) arr[i] = out.get(i);
-        return arr;
-    }
-
-    /**
-     * 记一次命中：把该目标提到最近命中序列的最前面。
-     *
-     * <p>只在识别命中时调用（不是每帧），写盘走后台线程，不会卡识别。</p>
-     */
-    public synchronized void touchRecent(int idx) {
-        if (idx < 0 || idx >= items.size()) return;
-        String fn = items.get(idx).file;
-        if (!recent.isEmpty() && fn.equals(recent.get(0))) return;
-        recent.remove(fn);
-        recent.add(0, fn);
-        while (recent.size() > RECENT_MAX) recent.remove(recent.size() - 1);
-        saveRecent();
-    }
-
-    private int indexOfFileName(String fn) {
-        if (fn == null) return -1;
-        for (int i = 0; i < items.size(); i++) {
-            if (fn.equals(items.get(i).file)) return i;
-        }
-        return -1;
-    }
-
-    private void saveRecent() {
-        // 不用 String.join：minSdk 24 上它要 API 26，低版本会 NoSuchMethodError
-        StringBuilder sb = new StringBuilder();
-        for (String fn : recent) sb.append(fn).append('\n');
-        final String data = sb.toString();
-        final File f = new File(dir, RECENT);
-        final File tmp = new File(dir, RECENT + ".tmp");
-        if (pendingRecent != null) pendingRecent.cancel(false);
-        pendingRecent = WRITER.schedule(() -> {
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(data.getBytes("UTF-8"));
-                fos.getFD().sync();
-                if (!tmp.renameTo(f)) {
-                    try (FileOutputStream out = new FileOutputStream(f)) {
-                        out.write(data.getBytes("UTF-8"));
-                    }
-                }
-            } catch (Throwable t) {
-                Log.w(TAG, "write recent failed", t);
-            }
-        }, 200, TimeUnit.MILLISECONDS);
     }
 
     /** 索引内容快照，调用方必须持有本对象锁 */
@@ -261,17 +182,10 @@ public class TargetStore {
 
     /** 等待待执行的写入完成（reload 前需要读到新内容时调用） */
     public void flushWrites() {
-        ScheduledFuture<?> a = pendingWrite;
-        ScheduledFuture<?> b = pendingRecent;
-        if (a != null) {
+        ScheduledFuture<?> pending = pendingWrite;
+        if (pending != null) {
             try {
-                a.get(3, TimeUnit.SECONDS);
-            } catch (Throwable ignore) {
-            }
-        }
-        if (b != null) {
-            try {
-                b.get(3, TimeUnit.SECONDS);
+                pending.get(3, TimeUnit.SECONDS);
             } catch (Throwable ignore) {
             }
         }
@@ -317,14 +231,14 @@ public class TargetStore {
         return items.size() - 1;
     }
 
-    /** 某张目标对应的源文件（预热/缓存校验用） */
+    /** 某张目标对应的源文件（TraceAR 编译缓存用） */
     public synchronized File fileFor(int idx) {
         if (idx < 0 || idx >= items.size()) return null;
         return new File(dir, items.get(idx).file);
     }
 
     /**
-     * 目标库预热专用：只在下标校验时短暂持锁，解码放在锁外，
+     * TraceAR 建库专用：只在下标校验时短暂持锁，解码放在锁外，
      * 这样多个构建线程可以并行解码，不会被 store 的监视器串行化。
      */
     public Bitmap loadTarget(int idx) {
@@ -383,16 +297,27 @@ public class TargetStore {
         f.delete();
     }
 
+    /** 删掉该目标遗留的 TraceAR 编译缓存（文件名带源图长度/mtime，只能按前缀匹配） */
+    private void deleteTracearCache(String targetFile) {
+        File d = new File(dir, ".tracear");
+        String[] fs = d.list();
+        if (fs == null) return;
+        String prefix = targetFile + ".";
+        for (String f : fs) {
+            if (!f.startsWith(prefix)) continue;
+            //noinspection ResultOfMethodCallIgnored
+            new File(d, f).delete();
+        }
+    }
+
     public synchronized void remove(int idx) {
         if (idx < 0 || idx >= items.size()) return;
         Item it = items.remove(idx);
         version++;
         File f = new File(dir, it.file);
         if (f.exists()) f.delete();
-        File cache = new File(new File(dir, ".orb"), it.file + ".bin");
-        if (cache.exists()) cache.delete();
+        deleteTracearCache(it.file);
         deleteVideo(it.videoFile);
-        if (recent.remove(it.file)) saveRecent();
         saveIndex();
     }
 
@@ -423,10 +348,8 @@ public class TargetStore {
                 Item it = items.get(i);
                 File f = new File(dir, it.file);
                 if (f.exists()) f.delete();
-                File cache = new File(new File(dir, ".orb"), it.file + ".bin");
-                if (cache.exists()) cache.delete();
+                deleteTracearCache(it.file);
                 deleteVideo(it.videoFile);
-                if (recent.remove(it.file)) changed = true;
                 items.remove(i);
                 changed = true;
             }
@@ -457,10 +380,8 @@ public class TargetStore {
             deleteVideo(it.videoFile);
         }
         items.clear();
-        recent.clear();
         version++;
-        deleteRecursive(new File(dir, ".orb"));
-        saveRecent();
+        deleteRecursive(new File(dir, ".tracear"));
         saveIndex();
     }
 
