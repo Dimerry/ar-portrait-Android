@@ -1,0 +1,19 @@
+[package]
+name = "tracear-android"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "JNI bridge that exposes the vendored TraceAR Rust tracking core to Android"
+
+[lib]
+name = "tracear"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tracear-core = { path = "tracear-core" }
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

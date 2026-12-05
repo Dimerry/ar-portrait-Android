@@ -1,5 +1,6 @@
 package com.dimerry.artrack;
 
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -64,6 +65,8 @@ public class SettingsActivity extends ComponentActivity {
      */
     static final String K_BORDER_MODE = "border_mode";
     static final int BORDER_OFF = 0, BORDER_ON = 1, BORDER_ONLY = 2;
+    /** 识别引擎：true = TraceAR Rust 核心（实验），false = 原 OpenCV 内核 */
+    static final String K_TRACEAR = "tracear_engine";
 
     private Backend backend;
     private TargetStore store;
@@ -206,6 +209,11 @@ public class SettingsActivity extends ComponentActivity {
                             sp.edit().putBoolean(K_HEIF, !captureMotion()).apply();
                             refresh();
                         }),
+                row("识别引擎", tracearText(),
+                        tracearEnabled() && TracearScanner.available() ? UiKit.OK : null, v -> {
+                            sp.edit().putBoolean(K_TRACEAR, !tracearEnabled()).apply();
+                            refresh();
+                        }),
                 row("陀螺仪补偿", gyroPredict() ? "开启（扫视时四角更跟手）" : "关闭",
                         gyroPredict() ? UiKit.OK : null, v -> {
                             sp.edit().putBoolean(K_PREDICT, !gyroPredict()).apply();
@@ -232,6 +240,8 @@ public class SettingsActivity extends ComponentActivity {
                     recreate();
                 }),
                 row("检查更新", "GitHub / 自建服务端", null, v -> checkUpdate()),
+                row("TraceAR 自检", TracearScanner.available() ? "编译 + 合成帧 → 检查 JNI" : "native 库未加载",
+                        null, v -> runTracearSelfTest()),
                 row("错误日志", "崩溃与运行轨迹", null, v -> crashDialog()),
         });
     }
@@ -340,6 +350,15 @@ public class SettingsActivity extends ComponentActivity {
 
     private boolean gyroPredict() {
         return sp.getBoolean(K_PREDICT, true);
+    }
+
+    private boolean tracearEnabled() {
+        return sp.getBoolean(K_TRACEAR, true);
+    }
+
+    private String tracearText() {
+        if (!TracearScanner.available()) return "不可用（回退 OpenCV）";
+        return tracearEnabled() ? "TraceAR · Rust（实验）" : "OpenCV（原）";
     }
 
     private int versionCode() {
@@ -720,5 +739,25 @@ public class SettingsActivity extends ComponentActivity {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private void runTracearSelfTest() {
+        if (!TracearScanner.available()) {
+            toast("libtracear.so 未加载（检查 APK 的 lib/ 目录）");
+            return;
+        }
+        toast("TraceAR 自检运行中…");
+        new Thread(() -> {
+            final String r = TracearSelfTest.run();
+            Log.i(TAG, "tracear selftest:\n" + r);
+            main.post(() -> {
+                if (destroyed || isFinishing()) return;
+                new AlertDialog.Builder(this)
+                        .setTitle("TraceAR 自检")
+                        .setMessage(r)
+                        .setPositiveButton("好", null)
+                        .show();
+            });
+        }, "tracear-selftest").start();
     }
 }

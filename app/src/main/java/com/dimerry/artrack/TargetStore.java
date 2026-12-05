@@ -382,6 +382,24 @@ public class TargetStore {
         }
     }
 
+    /** TraceAR 编译产物目录（纯派生数据，删掉只会下次重编译） */
+    public File tracearCacheDir() {
+        File d = new File(dir, ".tracear");
+        if (!d.exists()) d.mkdirs();
+        return d;
+    }
+
+    /**
+     * 某张目标的 TraceAR 缓存文件。文件名带源文件长度/修改时间，换图自动失效，
+     * 不需要额外的缓存头。
+     */
+    public File tracearCacheFile(String targetFile, int maxSide) {
+        File src = new File(dir, targetFile);
+        return new File(tracearCacheDir(),
+                targetFile + "." + src.length() + "." + src.lastModified()
+                        + ".s" + maxSide + ".tracear");
+    }
+
     private static void deleteRecursive(File f) {
         if (f == null || !f.exists()) return;
         File[] kids = f.listFiles();

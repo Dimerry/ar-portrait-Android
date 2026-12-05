@@ -180,6 +180,8 @@ public class MainActivity extends ComponentActivity {
     });
     private ProcessCameraProvider cameraProvider;
     private TrackerAnalyzer analyzer;
+    /** TraceAR Rust 引擎适配层；native 库缺失时自动回退 OpenCV。 */
+    private TracearScanner tracearScanner;
     private FeatureMatcher matcher;
     /** 目标库正在预热：状态栏显示进度，同时阻止重复发起（否则会 clearTargets 重来） */
     private volatile boolean matcherLoading = false;
@@ -517,6 +519,9 @@ public class MainActivity extends ComponentActivity {
                 tp.idleAfterMs = 0;
                 matcher = new FeatureMatcher(tp);
                 engine = new TrackerEngine(matcher.params(), matcher);
+                tracearScanner = new TracearScanner(store);
+                SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                tracearScanner.setEnabled(sp.getBoolean(SettingsActivity.K_TRACEAR, true));
                 gyro = new GyroPredictor();
                 // 初始化是异步的：onResume 可能已经跑过，此时 gyro 还是 null，
                 // 之后就再没人 start()。创建时若仍在前台就立刻启动。
@@ -552,6 +557,9 @@ public class MainActivity extends ComponentActivity {
         predSpanMs = sp.getInt(K_PRED_SPAN, 40);
         borderMode = readBorderMode(sp);
         applyBorderOnly();          // 从设置页切到「仅追踪框」：立刻停掉正在播的视频
+        if (tracearScanner != null) {
+            tracearScanner.setEnabled(sp.getBoolean(SettingsActivity.K_TRACEAR, true));
+        }
         boolean predPref = sp.getBoolean(K_PREDICT, true);   // 默认开：扫视时框跟手
         if (predPref != gyroPredict) {
             gyroPredict = predPref;
@@ -2135,7 +2143,7 @@ public class MainActivity extends ComponentActivity {
         }
         // 分析流只在扫描模式绑定：做识别/跟踪。拍照模式不绑分析流，
         // 避免空跑帧处理；滤镜预览走相机管线本身。
-        analyzer = new TrackerAnalyzer(engine, new TrackerAnalyzer.Listener() {
+        analyzer = new TrackerAnalyzer(engine, tracearScanner, new TrackerAnalyzer.Listener() {
             @Override
             public void onTrack(FeatureMatcher.ScanResult sr) {
                 onAnalyzed(sr);
@@ -4269,6 +4277,7 @@ public class MainActivity extends ComponentActivity {
         }
         if (analysisStopped) {
             if (analyzer != null) analyzer.release();
+            if (tracearScanner != null) tracearScanner.release();
             if (matcher != null) matcher.release();
         } else {
             // 进程马上退出；这里只记录，避免 native Mat 被仍在跑的帧线程使用。

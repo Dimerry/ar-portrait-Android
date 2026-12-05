@@ -21,6 +21,11 @@ if [ -n "${AR_UPDATE_FEED_URL:-}" ]; then
   FEED_ARGS+=("-PAR_UPDATE_FEED_URL=$AR_UPDATE_FEED_URL")
 fi
 
+# TraceAR 原生内核（Rust → .so）。SKIP_TRACEAR=1 可跳过（例如复用已有 jniLibs）。
+if [ "${SKIP_TRACEAR:-0}" != "1" ]; then
+  bash tools/build-tracear.sh
+fi
+
 "$GRADLE_BIN" assembleRelease --no-daemon --console=plain \
   -PAR_STORE_FILE="$KS_FILE" \
   -PAR_STORE_PASSWORD="$AR_STORE_PASSWORD" \

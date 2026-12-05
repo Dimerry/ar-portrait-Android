@@ -26,6 +26,8 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
 
     private final TrackerEngine engine;
     private final FeatureMatcher matcher;
+    /** 可选：TraceAR Rust 引擎；为空/未就绪时自动走 OpenCV 老链路。 */
+    private final TracearScanner tracear;
     private final Listener listener;
 
     /** 当前锁定的目标（由 UI 线程更新），-1 表示全库扫描 */
@@ -43,8 +45,13 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
     private volatile boolean paused = false;
 
     public TrackerAnalyzer(TrackerEngine engine, Listener listener) {
+        this(engine, null, listener);
+    }
+
+    public TrackerAnalyzer(TrackerEngine engine, TracearScanner tracear, Listener listener) {
         this.engine = engine;
         this.matcher = engine.matcher();
+        this.tracear = tracear;
         this.listener = listener;
     }
 
@@ -53,6 +60,8 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
     }
 
     public float getSceneLuma() {
+        // TraceAR 路径不建 Mat，亮度直接取 Y 平面抽样
+        if (tracear != null && tracear.enabled() && tracear.isReady()) return tracear.sceneLuma();
         return sceneLuma;
     }
 
@@ -67,7 +76,10 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
     /** 冻结识别（拍照/录像瞬间）；滤镜预览画面不受影响，照常出帧 */
     public void setPaused(boolean p) {
         this.paused = p;
-        if (p) engine.resetTrack();
+        if (p) {
+            engine.resetTrack();
+            if (tracear != null) tracear.resetTracking();
+        }
     }
 
     @Override
@@ -81,12 +93,33 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
             if (paused) {
                 return;                                  // 不识别：这一帧直接丢
             }
+            long tsMs = CameraClock.toElapsedMs(image.getImageInfo().getTimestamp());
+            int rotation = image.getImageInfo().getRotationDegrees();
+            if (tracear != null && tracear.enabled()) {
+                tracear.ensureBuilt();
+                if (tracear.isReady()) {
+                    FeatureMatcher.ScanResult sr = tracear.scan(image, rotation, tsMs);
+                    if (sr != null) {
+                        sr.latencyMs = System.currentTimeMillis() - t0;
+                        if (frameCount++ % 60 == 0) {
+                            Log.d(TAG, "tracear frame " + sr.frameW + "x" + sr.frameH
+                                    + " rot=" + rotation + " hit=" + sr.storeIdx
+                                    + " tracked=" + sr.tracked
+                                    + " inliers=" + sr.result.inliers
+                                    + " ncc=" + sr.result.ncc
+                                    + " markers=" + tracear.markerCount()
+                                    + " " + (System.currentTimeMillis() - t0) + "ms");
+                        }
+                        listener.onTrack(sr);
+                        return;
+                    }
+                }
+            }
             if (!matcher.hasTarget()) {
                 listener.onTrack(new FeatureMatcher.ScanResult());
                 return;
             }
             if (focalNorm > 0) engine.setFocalPxRaw(focalNorm * image.getWidth());
-            long tsMs = CameraClock.toElapsedMs(image.getImageInfo().getTimestamp());
             if (!engine.shouldScan(preferred, tsMs)) {
                 return;                                  // 空闲降频：本帧直接丢
             }
@@ -94,7 +127,6 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
                 listener.onTrack(new FeatureMatcher.ScanResult());
                 return;
             }
-            int rotation = image.getImageInfo().getRotationDegrees();
             int budget = engine.searchBudget(preferred, tsMs);
             FeatureMatcher.ScanResult sr = engine.process(grayFull, rotation, tsMs, preferred, budget);
             sr.latencyMs = System.currentTimeMillis() - t0;
