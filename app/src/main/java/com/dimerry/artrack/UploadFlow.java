@@ -69,11 +69,13 @@ final class UploadFlow {
                     firstErr = "读取相册照片失败";
                     break;
                 }
+                // 必须在 MediaPrep 之前取时间：HEIC 本地转 JPEG 后 EXIF 会丢
+                final long takenAtMs = ImageTime.best(app, photoUri, img);
                 MediaPrep.Prepared prep = null;
                 try {
                     prep = MediaPrep.prepare(app, img, video);
                     Backend.Upload up = backend.uploadCapture(prep.image, prep.imageMime,
-                            prep.video, prep.videoMime);
+                            prep.video, prep.videoMime, takenAtMs);
                     if (!up.ok) {
                         firstErr = up.error == null ? "未知原因" : up.error;
                         break;

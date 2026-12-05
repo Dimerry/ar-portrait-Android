@@ -20,8 +20,8 @@ android {
         applicationId "com.dimerry.artrack"
         minSdk 24
         targetSdk 34
-        versionCode 62
-        versionName "1.2.0"
+        versionCode 70
+        versionName "1.2.1-exp8"
 
         def updateFeed = project.findProperty('AR_UPDATE_FEED_URL')
         if (!updateFeed) updateFeed = 'https://api.github.com/repos/Dimerry/ar-portrait-Android/releases/latest'
@@ -56,13 +56,6 @@ android {
         }
     }
 
-    sourceSets {
-        main {
-            // 追踪内核与桌面 bench 共用同一份源码，必须保持纯 Java（无 Android 依赖）
-            java.srcDirs += rootProject.file('core/src/main/java')
-        }
-    }
-
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -80,6 +73,32 @@ android {
     }
 }
 
+// ---------------------------------------------------------------------------
+// TraceAR Rust 内核：把 native/ 编译成 app/src/main/jniLibs/<abi>/libtracear.so。
+// 源码/脚本没变且 .so 已存在时 Gradle 会跳过（不需要本机装 Rust）。
+// ---------------------------------------------------------------------------
+def tracearAbis = ['arm64-v8a', 'armeabi-v7a']
+def tracearSo = { abi -> file("src/main/jniLibs/${abi}/libtracear.so") }
+def tracearSources = fileTree(dir: rootProject.file('native'), include: ['**/*.rs', '**/Cargo.toml', '**/Cargo.lock'])
+tracearSources += rootProject.file('tools/build-tracear.sh')
+def buildTracearNative = tasks.register('buildTracearNative', Exec) {
+    group = 'build'
+    description = 'Build the vendored TraceAR Rust core as Android .so files'
+    workingDir rootProject.projectDir
+    commandLine 'bash', 'tools/build-tracear.sh'
+    environment 'TRACEAR_ABIS', tracearAbis.join(' ')
+    inputs.files(tracearSources)
+    outputs.files(tracearAbis.collect { tracearSo(it) })
+}
+tasks.named('preBuild').configure { dependsOn buildTracearNative }
+
+configurations.configureEach {
+    // CameraX/Media3 传递进来的 kotlin-stdlib-jdk7/jdk8 与 stdlib 1.8.22 有重复类；
+    // 1.8 起这些类已经并入 stdlib，直接排除旧拆分模块。
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+}
+
 dependencies {
     implementation 'androidx.activity:activity:1.8.2'
     implementation 'androidx.exifinterface:exifinterface:1.3.7'
@@ -89,7 +108,6 @@ dependencies {
     // 录像（Recorder/VideoCapture）在 camera-video 里；以前是靠 camera-view 传递进来的
     implementation 'androidx.camera:camera-video:1.3.4'
 
-    implementation 'org.opencv:opencv:4.10.0'
     // 视频按比例裁剪（1:1 / 2:3 原生录不出来，只能重编码）
     implementation 'androidx.media3:media3-transformer:1.4.1'
     implementation 'androidx.media3:media3-effect:1.4.1'
