@@ -4,6 +4,8 @@
 
 纯原生 Android：CameraX 采集，TraceAR Rust 核心（JNI）做目标识别、6DoF 位姿解算与 SE(3) 滤波，MediaCodec 硬解视频，OpenGL ES 按位姿投影做透视贴图。识别、跟踪与叠加都在端侧完成，不依赖网络；云端素材库、家庭共享、回收站、打印需要连接 ar-portrait 服务端；应用内更新走 GitHub Releases，不依赖服务端。纯本地场景可使用 `offline` 分支的离线版。
 
+> **1.3.0 是离线版当前发布。** `offline` 分支此后仅做有限维护（兼容性与严重问题修复，不保证持续功能更新）。与 ar-portrait 服务端配合使用请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)；`main` 1.3.0 已是其最后一个版本。
+
 ---
 
 ## 与 ar-portrait 的关系
@@ -141,14 +143,14 @@ bash tools/test-tracear-host.sh
 
 ### 从 GitHub Releases 下载
 
-1. 打开 [Releases](https://github.com/Dimerry/ar-portrait-Android/releases/latest)，下载最新的 `ar-portrait-<版本>.apk`（当前 `ar-portrait-1.2.0.apk`）。
+1. 打开 [Releases](https://github.com/Dimerry/ar-portrait-Android/releases/latest)，下载最新的 `ar-portrait-<版本>.apk`（当前 `ar-portrait-offline-1.3.0.apk`）。
 2. 在手机上允许「安装未知应用」，完成安装。
 3. 首次启动授予相机权限；需要录像/动态照片时再授予麦克风权限。
 
 ### 其他安装方式
 
 - 本地构建：`bash tools/build-apk.sh` 产出 `ar-portrait-<versionName>.apk`。
-- ADB：`adb install -r ar-portrait-1.2.0.apk`。
+- ADB：`adb install -r ar-portrait-offline-1.3.0.apk`。
 
 1. 主操作行左「相册」：打开系统照片选择器，选一张纹理丰富的照片（海报、书封、带图案的卡片），可再选 1 段视频；开启动态照片时会同时录一段 1080p 短片并合成为系统相册可识别的动态照片。上传前自动拆出主图与内嵌视频，上传完直接加入本地目标库。
 2. 短按快门拍一张；**长按快门录像**，最长 20 秒、固定与照片一致的 4:3 比例，并录制环境音。录制中内圆缩小、外环放大，外环从 12 点方向顺时针以绿色进度填充；目标识别暂停，顶栏直接显示录制时间，松手即保存到系统相册。
@@ -162,7 +164,7 @@ bash tools/test-tracear-host.sh
 
 本地库里没有的目标需要先「同步目标库」把云端作品下载到本地；识别、锁定与播放全部在端侧完成，不依赖服务端模型。
 
-## TraceAR Rust 内核与 6DoF 渲染（1.2.1-exp7）
+## TraceAR Rust 内核与 6DoF 渲染（1.3.0）
 
 目标识别与位姿全部由 [TraceAR](https://github.com/CagKebabi/TraceAR) 的 Rust 核心完成：编译成 `libtracear.so`，由 JNI 直接调用，**不经过 WASM/WebView**，APK 已移除 OpenCV 与全部旧追踪代码。
 
@@ -223,7 +225,7 @@ bash tools/test-tracear-host.sh
 ### 默认：GitHub Releases
 
 - 发布：在 `main` 上打 `v<versionName>` tag，创建 GitHub Release，附签名的 `ar-portrait-<versionName>.apk`。
-- Release 附件只用正式版本号（如 `ar-portrait-1.2.0.apk`、`ar-portrait-offline-1.2.0.apk`）；实验包 `-exp<N>` 只用于自建测试，不进 Release。
+- Release 附件只用正式版本号（如 `ar-portrait-1.3.0.apk`、`ar-portrait-offline-1.3.0.apk`）；实验包 `-exp<N>` 只用于自建测试，不进 Release。
 - 更新：设置 →「检查更新」读取 GitHub Releases API，取最新 Release 的第一个 `.apk` 资产下载并安装；无需登录 ar-portrait。
 
 ### 改为自建 ar-portrait 更新源（开发迭代）
@@ -248,7 +250,7 @@ AR_UPDATE_FEED_URL=http://192.168.1.10:8090/api/app/latest \
    curl -X POST http://192.168.1.10:8090/api/v1/app/releases \
      -H "Cookie: ar_sid=<会话>" -H "X-CSRF-Token: <csrf>" \
      -H "Content-Type: application/json" \
-     -d '{"versionCode":62,"versionName":"1.2.0","fileName":"ar-portrait-1.2.0.apk","notes":"开发版","minSupportedVersionCode":0}'
+     -d '{"versionCode":70,"versionName":"1.3.0","fileName":"ar-portrait-offline-1.3.0.apk","notes":"离线版稳定版","minSupportedVersionCode":0}'
    ```
 
 3. 客户端读取 `/api/app/latest`，自动识别 `versionCode` 格式；`downloadUrl` 为相对路径时会按更新源的主机名补全。
@@ -259,61 +261,23 @@ AR_UPDATE_FEED_URL=http://192.168.1.10:8090/api/app/latest \
 
 ## 已知问题
 
-> 本节写在 `main` 上，说明**实验分支（`experimental`）已修复、但主线尚未包含**的问题，以及主线当前仍存在的已知限制。
-> 约定：代码改动一律先提交、推送到 `experimental` 并验证，`main` 只通过合并实验分支更新；
-> 实验分支每修好一个影响主线用户的问题，就立即在本节「实验分支已修复」补一行（问题、影响、修复对应的实验版本如 `1.2.1-exp1` 或提交），
-> 随实验分支合入 `main` 后再移除。README 等纯文档更新可直接提交到 `main`（不算代码改动）。
+> 1.3.0 是离线版当前发布，后续仅做有限维护。以下限制不再修复；需要与 ar-portrait 配合的完整客户端请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
 
-### 尚未修复 / 已知限制
-
-- **静止场景偶发视频闪烁**：目标静止时叠加视频偶尔闪一下。旧编号 `exp120` 试过“周期性重触发对焦 + 状态栏迟滞 + 视频保持 520ms”，实测无改善且副作用明显，已回滚（`exp121` = `exp119`，旧全局编号），根因尚未定位。
+- **静止场景偶发视频闪烁**：目标静止时叠加视频偶尔闪一下，根因尚未定位。
 - **远距离 / 小目标**：目标只占画面宽 12%~15% 时锁定率明显下降，弱光、强运动模糊下更容易丢锁。
-- **打印**：客户端只提交打印任务，出纸取决于服务端与打印机，未在多种机型上验证。
-- **自签名 HTTPS**：设置默认允许 HTTP 和自签名证书（方便自建/局域网）；公网使用请关闭，只信任自有 CA。
 - **动态照片**：依赖设备编码器与系统相册兼容性，部分机型可能无法识别。
-
-### 实验分支已修复、主线尚未包含
-
-当前 `main` 与 `experimental` 的代码一致，暂无领先主线的修复。
-
-以后每修一项按下面格式追加，合入 `main` 后删除该行：
-
-| 问题 | 影响 | 修复（实验构件 / 提交） |
-|---|---|---|
-| <问题描述> | <触发条件 / 影响范围> | `1.2.1-exp<N>` / `<提交>` |
-
-### 想先试最新功能与修复？可以基于实验分支自行构建
-
-如果希望使用 `experimental` 上的最新功能与修复，并且**已备份全部数据**（云端配置、本地目标库 `files/targets`、keystore 与口令，以及服务端数据），可以自行构建安装实验版；实验分支允许 rebase / force-push / reset，不保证可编译或数据兼容：
-
-```bash
-git clone https://github.com/Dimerry/ar-portrait-Android.git
-cd ar-portrait-Android
-git checkout experimental
-
-# 首次需要准备工具链
-bash tools/setup-android-build.sh
-
-# 签名：keystore 与口令不入库，需自备；如持有发布 keystore 则与正式包同源
-export AR_STORE_PASSWORD='你的口令'
-bash tools/build-apk.sh   # 产出 ar-portrait-<versionName>.apk
-adb install -r ar-portrait-<versionName>.apk
-```
-
-- 覆盖安装前先备份；用发布 keystore 签名可直接覆盖安装，自签名则需先卸载正式包。
-- 实验版本号 = 主线版本 + `0.0.1` 并带 `-exp<N>`（主线 `1.2.0` → `1.2.1-exp1`、`1.2.1-exp2`……，`N` 每个版本从 1 开始），文件名沿用该版本号；仅供自建尝鲜，不承接正式发布。
 
 ## 分支与版本
 
 | 分支 | 定位 | 规则 |
 |---|---|---|
-| `main` | 稳定发布线 | 可发布的代码；完整云端功能需连接 ar-portrait；每次发版在 main 上打 `v<versionName>` 标签；**不接受直接提交或推送**，只通过合并验证过的实验分支更新 |
-| `experimental` | 实验分支 | 所有代码改动先提交并推送到这里；用于验证性/破坏性改动（新匹配与跟踪算法、渲染管线、交互重构）；允许 rebase / force-push / reset，不保证可编译或数据兼容，不承接发布；验证通过后再合回 main |
-| `offline` | 离线版产品线 | 独立发版（0.1.x），去掉账号、云端相册、上传与打印，只用本地照片库与本地叠加；不依赖 ar-portrait |
+| `main` | 稳定发布线（已收尾） | 1.3.0 是最后一个版本，后续不再发新版 |
+| `experimental` | 历史实验分支 | 已收尾，仅用于追溯 |
+| `offline` | 离线版产品线（有限维护） | 1.3.0 起仅做兼容性/严重问题修复；去掉账号、云端相册、上传与打印，只用本地照片库与本地叠加 |
 
 > 例外：README 等文档更新可直接提交到 `main`（不含代码）。
 
-主线版本 **1.2.0**（versionCode 62）；离线版当前构建 **1.2.1-exp7**（versionCode 69）。包名 `com.dimerry.artrack.offline`，应用名「AR相片离线版」，ABI `arm64-v8a` / `armeabi-v7a`。
+离线版 **1.3.0**（versionCode 70，有限维护）；主线 **1.3.0**（versionCode 71，已收尾）。离线版包名 `com.dimerry.artrack.offline`，应用名「AR相片离线版」，ABI `arm64-v8a` / `armeabi-v7a`。
 
 ## 开源项目与参考
 
