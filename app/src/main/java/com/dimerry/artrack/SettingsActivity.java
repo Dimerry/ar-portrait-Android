@@ -1,17 +1,14 @@
 package com.dimerry.artrack;
 
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
-import android.database.Cursor;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.MediaStore;
-import android.provider.OpenableColumns;
-import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -26,21 +23,12 @@ import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
 import androidx.core.content.FileProvider;
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.PickVisualMediaRequest;
-import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.io.OutputStream;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
 
 /**
  * 独立设置界面：完全脱离相机（相机里只留齿轮入口）。
@@ -52,10 +40,6 @@ public class SettingsActivity extends ComponentActivity {
     private static final String TAG = "Settings";
     static final String PREFS = "artrack";
     static final String K_HEIF = "capture_heif";
-    /** 陀螺仪补偿：把上一帧位姿按实测转角推到预览末帧时刻 */
-    static final String K_PREDICT = "gyro_predict";
-    /** 陀螺补偿强度：把位姿往前推多少毫秒（0/20/40/60） */
-    static final String K_PRED_SPAN = "predict_span_ms";
     /** 旧版布尔值：叠加视频时是否画追踪框（仅用于迁移到 K_BORDER_MODE） */
     static final String K_BORDER_VIDEO = "border_with_video";
     /**
@@ -206,16 +190,8 @@ public class SettingsActivity extends ComponentActivity {
                             sp.edit().putBoolean(K_HEIF, !captureMotion()).apply();
                             refresh();
                         }),
-                row("陀螺仪补偿", gyroPredict() ? "开启（扫视时四角更跟手）" : "关闭",
-                        gyroPredict() ? UiKit.OK : null, v -> {
-                            sp.edit().putBoolean(K_PREDICT, !gyroPredict()).apply();
-                            refresh();
-                        }),
-                row("补偿强度", predSpan() + " ms", null, v -> {
-                            int next = predSpan() >= 100 ? 0 : predSpan() + 20;
-                            sp.edit().putInt(K_PRED_SPAN, next).apply();
-                            refresh();
-                        }),
+                row("识别引擎", TracearScanner.available() ? "TraceAR · Rust · 6DoF" : "native 未加载",
+                        TracearScanner.available() ? UiKit.OK : null, null),
                 row("显示追踪框", borderText(), borderMode() == BORDER_OFF ? null : UiKit.OK, v -> {
                     // 三态循环：已关闭 → 已开启 → 仅追踪框 → 已关闭
                     int next = (borderMode() + 1) % 3;
@@ -232,6 +208,8 @@ public class SettingsActivity extends ComponentActivity {
                     recreate();
                 }),
                 row("检查更新", "GitHub / 自建服务端", null, v -> checkUpdate()),
+                row("TraceAR 自检", TracearScanner.available() ? "编译 + 合成帧 → 检查 JNI" : "native 库未加载",
+                        null, v -> runTracearSelfTest()),
                 row("错误日志", "崩溃与运行轨迹", null, v -> crashDialog()),
         });
     }
@@ -317,10 +295,6 @@ public class SettingsActivity extends ComponentActivity {
         return sp.getBoolean(K_HEIF, false);
     }
 
-    private int predSpan() {
-        return sp.getInt(K_PRED_SPAN, 40);
-    }
-
     private int borderMode() {
         if (sp.contains(K_BORDER_MODE)) return sp.getInt(K_BORDER_MODE, BORDER_OFF);
         // 老版本只有布尔开关：迁移过来，别让用户重设一次
@@ -336,10 +310,6 @@ public class SettingsActivity extends ComponentActivity {
             default:
                 return "已关闭";
         }
-    }
-
-    private boolean gyroPredict() {
-        return sp.getBoolean(K_PREDICT, true);
     }
 
     private int versionCode() {
@@ -720,5 +690,25 @@ public class SettingsActivity extends ComponentActivity {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private void runTracearSelfTest() {
+        if (!TracearScanner.available()) {
+            toast("libtracear.so 未加载（检查 APK 的 lib/ 目录）");
+            return;
+        }
+        toast("TraceAR 自检运行中…");
+        new Thread(() -> {
+            final String r = TracearSelfTest.run();
+            Log.i(TAG, "tracear selftest:\n" + r);
+            main.post(() -> {
+                if (destroyed || isFinishing()) return;
+                new AlertDialog.Builder(this)
+                        .setTitle("TraceAR 自检")
+                        .setMessage(r)
+                        .setPositiveButton("好", null)
+                        .show();
+            });
+        }, "tracear-selftest").start();
     }
 }
