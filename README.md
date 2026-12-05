@@ -48,9 +48,10 @@
                         ┌──────────────── App（com.dimerry.artrack）────────────────┐
   CameraX Preview ─────►│ GlPreviewView ──► OverlayView（追踪框）                    │
                         │                                                           │
-  CameraX Analysis ────►│ TrackerAnalyzer ──► FeatureMatcher（ORB + BFMatcher）     │
-                        │        │                    │                             │
-                        │        └─ LK 光流 + 单应性精化 ──► QuadSmoother（卡尔曼）   │
+  CameraX Analysis ────►│ TrackerAnalyzer ──► TracearScanner ──JNI──► libtracear.so │
+                        │        │              （Rust 检测 + 亚像素跟踪）            │
+                        │        └─ 未就绪/关闭时回退 FeatureMatcher（ORB + LK）      │
+                        │                              └──► QuadSmoother（卡尔曼）   │
                         │                                                           │
   MP4 / 云端视频 ──────►│ VideoOverlay ──► MediaCodec ──► SurfaceTexture             │
                         │                                 └──► VideoGlView（GL 贴图）│
@@ -62,7 +63,8 @@
 
 - 语言与构建：Java 17、Gradle 8.13、Android Gradle Plugin 8.5.2；minSdk 24（Android 7.0），targetSdk 34
 - 相机：CameraX 1.3.4（core / camera2 / lifecycle / video）
-- 视觉：OpenCV 4.10.0 —— ORB 特征、`batchDistance` Hamming 近邻、RANSAC 单应、`calcOpticalFlowPyrLK` 前后向光流校验；追踪内核放在 `core/`，App 与离线基准编译同一份源码
+- 视觉（默认）：TraceAR Rust 核心（`native/`，FAST + BRIEF 检测、帧间亚像素 patch 跟踪、单应/位姿/SE(3) 滤波），编译为 `libtracear.so`，经 JNI 直接调用，不经过 WASM/WebView
+- 视觉（回退）：OpenCV 4.10.0 —— ORB 特征、`batchDistance` Hamming 近邻、RANSAC 单应、`calcOpticalFlowPyrLK` 前后向光流校验；追踪内核放在 `core/`，App 与离线基准编译同一份源码
 - 渲染：MediaCodec 硬解 + SurfaceTexture（OES 外部纹理）+ OpenGL ES 2.0
 - 网络与数据：`HttpURLConnection` + `org.json`，无第三方网络/JSON 库；本地 JSON/行文本索引，无数据库依赖
 
@@ -76,7 +78,10 @@
 │       ├── AndroidManifest.xml     相机 / 录音 / 网络 / 安装 APK 权限
 │       ├── java/com/dimerry/artrack/
 │       │   ├── MainActivity.java       相机预览、拍摄、识别调度、主界面
-│       │   ├── TrackerAnalyzer.java    CameraX 适配层：YUV→灰度（一次 JNI）、传感器时间戳
+│       │   ├── TrackerAnalyzer.java    CameraX 适配层：YUV→灰度、TraceAR/OpenCV 分路
+│       │   ├── TracearNative.java      libtracear.so 的 JNI 声明
+│       │   ├── TracearScanner.java     目标编译/缓存、逐帧 Y 平面、结果→ScanResult
+│       │   ├── TracearSelfTest.java    端侧自检（无需相机/实体照片）
 │       │   ├── GyroPredictor.java      陀螺仪积分 + 渲染期姿态预测
 │       │   ├── CameraIntrinsics.java   从 Camera2 特性取像素焦距
 │       │   ├── FeatureMatcher.java     多目标 ORB 识别与单应定位
@@ -105,18 +110,24 @@
 │   ├── TemplateRefiner.java      角点精化（cornerSubPix / 线拟合）
 │   ├── QuadSmoother.java         追踪四边形自适应低通
 │   └── RotationMath.java         陀螺仪预测用的旋转数学
+├── native/                         TraceAR Rust 核心 + JNI（见 native/README.md）
+│   ├── tracear-core/               上游 0.2.1（MIT，保持未修改）
+│   ├── src/lib.rs                  JNI 导出：编译标记、Y 平面处理、37 doubles 结果
+│   └── tests/.../TracearHostSmoke.java  桌面 JNI 冒烟
 ├── bench/                          离线回放基准（桌面 JVM + OpenCV，见 bench/README.md）
 ├── tools/
 │   ├── setup-android-build.sh      幂等安装 JDK 17 / SDK 34 / Gradle 8.13
 │   ├── env.sh                      固定工具链环境变量
-│   └── build-apk.sh                一键构建签名 APK
+│   ├── build-tracear.sh            Rust → arm64-v8a/armeabi-v7a .so
+│   ├── test-tracear-host.sh        桌面 JNI + 合成帧回归
+│   └── build-apk.sh                一键构建签名 APK（先编 native）
 ├── keystore/                       签名材料（本地，不入库）
 └── README.md
 ```
 
 ## 构建
 
-依赖 JDK 17、Android SDK 34、Gradle 8.13；`tools/setup-android-build.sh` 会把工具链装到固定目录，已存在的部分自动跳过。
+依赖 JDK 17、Android SDK 34、Gradle 8.13；构建 TraceAR 内核还需要 Rust（`rustup target add aarch64-linux-android armv7-linux-androideabi`）和 NDK（`tools/env.sh` 固定位置）。`tools/setup-android-build.sh` 会把 Android 工具链装到固定目录，已存在的部分自动跳过。
 
 ```bash
 # 1. 首次准备工具链
@@ -124,11 +135,15 @@ bash tools/setup-android-build.sh
 
 # 2. 构建签名包（口令不落盘，可用环境变量或 keystore/keystore.properties）
 export AR_STORE_PASSWORD='你的口令'
-bash tools/build-apk.sh          # 产出 ar-portrait-<versionName>.apk
+bash tools/build-apk.sh          # 先编 libtracear.so，再产出 ar-portrait-<versionName>.apk
 
-# 3. 调试构建
+# 3. 调试构建（Gradle 会自动跑 buildTracearNative；.so 已是最新时跳过）
 source tools/env.sh
 gradle :app:assembleDebug
+
+# 4. 只编/测 Rust 内核
+bash tools/build-tracear.sh
+bash tools/test-tracear-host.sh
 ```
 
 签名文件 `keystore/arportrait-release.jks` 与口令配置在 `.gitignore` 中，不入库；release 构建需要本地自备。
@@ -157,6 +172,27 @@ gradle :app:assembleDebug
 9. 云端相册下方有「回收站」入口：删除改为移入回收站，可单条恢复或清空（清空为永久删除）。
 
 本地库里没有的目标需要先「同步目标库」把云端作品下载到本地；识别、锁定与播放全部在端侧完成，不依赖服务端模型。
+
+## TraceAR Rust 内核（实验，1.2.1-exp5）
+
+扫描模式新增可选的 TraceAR 引擎：把上游 [TraceAR](https://github.com/CagKebabi/TraceAR) 的 Rust 追踪核心编译成 `libtracear.so`，由 JNI 直接调用，**不经过 WASM/WebView**。
+
+- **组成**：`native/tracear-core/` 是上游 0.2.1 的原样拷贝（MIT）；`native/src/lib.rs` 只做 JNI 类型转换；`TracearScanner` 负责目标编译/缓存与逐帧 Y 平面，输出直接映射成现有 `FeatureMatcher.ScanResult`，因此叠加视频、四边形平滑、陀螺仪预测、对焦逻辑都不用改。
+- **开关**：设置 → 拍摄 → **识别引擎**。默认 `TraceAR · Rust（实验）`，可切回 `OpenCV（原）`；目标库重建/标记编译期间自动回退 OpenCV，native 库缺失或 ABI 不支持时也会回退。
+- **目标编译**：同步/上传入库后，后台把目标图缩到 640 长边编译成 `.tracear`，缓存到 `files/targets/.tracear/<文件>.<长度>.<mtime>.s640.tracear`；目标库版本变化会自动重建，旧缓存自动清理。
+- **逐帧路径**：分析线程把 CameraX 的 Y 平面（含 rowStride）和显示旋转角交给 native；旋转、面积缩放、检测/跟踪、单应计算都在 Rust 里完成，返回每目标 37 个 double（status、3×3 单应、内点/质量、pose/速度、焦距比）。
+- **调度**：`maxTracked=1`（一张照片播放一段视频，和现有产品语义一致）、丢失时每帧最多尝试 4 个目标。
+- **自检**：设置 → 关于 → **TraceAR 自检**，无需相机或实体照片：生成纹理 → 编译 `.tracear` → 合成带透视的帧 → 调真实 `.so`，显示状态/角点误差/耗时。
+
+真机实测（Redmi K20 Pro，Android 11，arm64-v8a）：
+
+| 项目 | 结果 |
+| --- | --- |
+| 自检（480×360 标记，960×720 帧） | status=1，角点最大误差 **0.49 px**，检测 **28.9–30.7 ms** |
+| 扫描模式（1 个目标，600×800 rot=90，无命中） | **14–17 ms/帧**，native 库与标记均正常加载 |
+| 桌面 JNI 合成序列 | 首帧检测 0.5 px，跟踪帧 **2–3 ms**、角点误差 < 1 px |
+
+**已知限制**：在当前实验包里只用了单应，还没有把 TraceAR 的 6DoF pose/滤波接到渲染上；真实打印照片的相机回归尚未完成（合成帧 + 真机 JNI + 扫描链路已验证）；首次把大目标库编译成 `.tracear` 有一次性的后台开销；只打包 `arm64-v8a` / `armeabi-v7a`。
 
 ## 追踪参数与离线基准
 
