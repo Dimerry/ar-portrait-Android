@@ -41,7 +41,7 @@ final class TracearSelfTest {
 
             handle = TracearNative.nativeCreate();
             if (handle == 0) return "nativeCreate 返回 0";
-            int mi = TracearNative.nativeAddMarker(handle, blob, 0.2);
+            int mi = TracearNative.nativeAddMarker(handle, blob, 1.0);
             if (mi < 0) return "nativeAddMarker 失败";
             int[] size = TracearNative.nativeMarkerSize(handle, mi);
             TracearNative.nativeSetMaxTracked(handle, 1);
@@ -72,13 +72,42 @@ final class TracearSelfTest {
                     Math.hypot(x0 - OX, y0 - OY),
                     Math.max(Math.hypot(x1 - (OX + MW * SCALE), y1 - OY),
                             Math.hypot(x3 - OX, y3 - (OY + MH * SCALE))));
+
+            // 6DoF pose 渲染路径：用 Rust 的 SE(3) 滤波位姿 + 内参投影，误差应与单应一致。
+            TracearScanner.ScanResult sr = new TracearScanner.ScanResult();
+            sr.storeIdx = 0;
+            sr.frameW = FW;
+            sr.frameH = FH;
+            sr.targetW = size != null && size.length == 2 ? size[0] : MW;
+            sr.targetH = size != null && size.length == 2 ? size[1] : MH;
+            sr.tsMs = 0;
+            sr.poseValid = res[13] != 0;
+            System.arraycopy(res, 14, sr.poseQ, 0, 4);
+            System.arraycopy(res, 18, sr.poseT, 0, 3);
+            System.arraycopy(res, 21, sr.velocity, 0, 3);
+            System.arraycopy(res, 24, sr.angularVelocity, 0, 3);
+            System.arraycopy(res, 29, sr.rawQ, 0, 4);
+            System.arraycopy(res, 33, sr.rawT, 0, 3);
+            sr.focalRatio = res[36];
+            TracearPose pose = new TracearPose();
+            pose.update(sr);
+            float[] pq = new float[8];
+            double poseErr = -1;
+            if (pose.isValid() && pose.project(0, 1f, 0f, 0f, false, pq)) {
+                poseErr = Math.max(
+                        Math.hypot(pq[0] - OX, pq[1] - OY),
+                        Math.max(Math.hypot(pq[2] - (OX + MW * SCALE), pq[3] - OY),
+                                Math.hypot(pq[6] - OX, pq[7] - (OY + MH * SCALE))));
+            }
             return String.format(Locale.US,
                     "JNI: 已加载\n标记: %d B, %dx%d\n首帧: status=%d (%s)\n"
-                            + "角点最大误差: %.2f px\n检测: %.1f ms, 总: %.1f ms",
+                            + "单应角点误差: %.2f px\n6DoF pose 投影误差: %s\n"
+                            + "检测: %.1f ms, 总: %.1f ms",
                     blob.length, size != null && size.length == 2 ? size[0] : -1,
                     size != null && size.length == 2 ? size[1] : -1,
                     status, status == 0 ? "未识别" : (status == 1 ? "检测" : "跟踪"),
-                    err, (t2 - t1) / 1e6, (t2 - t0) / 1e6);
+                    err, poseErr < 0 ? "无效" : String.format(Locale.US, "%.2f px", poseErr),
+                    (t2 - t1) / 1e6, (t2 - t0) / 1e6);
         } catch (Throwable t) {
             return "自检异常: " + t;
         } finally {

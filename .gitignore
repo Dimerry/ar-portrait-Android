@@ -22,9 +22,6 @@ local.properties
 /temp/
 *.log
 
-# 离线基准的本地产物（jar 用 bench/setup.sh 下载）
-/bench/lib/
-/bench/build/
 
 # Rust build outputs (libtracear.so is produced by tools/build-tracear.sh)
 /native/target/
