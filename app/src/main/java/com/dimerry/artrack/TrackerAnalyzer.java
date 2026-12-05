@@ -1,5 +1,6 @@
 package com.dimerry.artrack;
 
+import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -58,8 +59,10 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
             scanner.ensureBuilt();
             long tsMs = CameraClock.toElapsedMs(image.getImageInfo().getTimestamp());
             int rotation = image.getImageInfo().getRotationDegrees();
+            long poseMs = SystemClock.elapsedRealtime();
             TracearScanner.ScanResult sr = scanner.scan(image, rotation, tsMs);
             if (sr == null) return;
+            sr.poseMs = poseMs;
             sr.latencyMs = System.currentTimeMillis() - t0;
             if (frameCount++ % 60 == 0) {
                 Log.d(TAG, "tracear frame " + sr.frameW + "x" + sr.frameH

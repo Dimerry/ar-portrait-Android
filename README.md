@@ -164,14 +164,20 @@ bash tools/test-tracear-host.sh
 
 本地库里没有的目标需要先「同步目标库」把云端作品下载到本地；识别、锁定与播放全部在端侧完成，不依赖服务端模型。
 
-## TraceAR Rust 内核与 6DoF 渲染（1.2.1-exp7）
+## TraceAR Rust 内核与 6DoF 渲染（1.2.1-exp8）
 
 目标识别与位姿全部由 [TraceAR](https://github.com/CagKebabi/TraceAR) 的 Rust 核心完成：编译成 `libtracear.so`，由 JNI 直接调用，**不经过 WASM/WebView**，APK 已移除 OpenCV 与全部旧追踪代码。
 
 - **组成**：`native/tracear-core/` 是上游 0.2.1 的原样拷贝（MIT）；`native/src/lib.rs` 只做 JNI 类型转换；`TracearScanner` 负责目标编译/缓存与逐帧 Y 平面；`TracearPose` 负责 6DoF 渲染期外推；`OverlayView`/`VideoGlView` 只消费投影后的四角。
 - **目标编译**：同步/上传入库后，后台把目标图缩到 640 长边编译成 `.tracear`，缓存到 `files/targets/.tracear/<文件>.<长度>.<mtime>.s640.tracear`；目标库版本变化自动重建，旧缓存自动清理。
 - **逐帧路径**：扫描模式直接请求 **640×480** 分析流；CameraX 的 direct Y 平面经 `nativeProcessYBuffer` 零拷贝进 Rust，旋转/灰度在**同一遍**里完成，不再先建未旋转灰度图再 `rotate()`。检测/跟踪、单应、6DoF pose 与 SE(3) 滤波都在 Rust 里完成，返回每目标 37 个 double（status、单应、内点/质量、滤波/原始 pose、速度/角速度/群延迟、焦距比）。
-- **渲染路径**：`TracearPose` 按采集时间戳缓存 pose；每个 vsync 按 `poseAt` 语义做「速度自适应 filtered/raw 混合 → 线速度外推 → 四元数半程 slerp」，再用 `focalRatio + 帧尺寸` 把标记平面四角投影到 View；视频和追踪框都吃这个 pose 投影。**旧的 QuadSmoother、陀螺仪预测、单应四边形链路已全部删除。**
+- **渲染路径（与 Web 对齐的增稳链）**：`TracearPose` 按分析帧交付时刻缓存 pose，每个 vsync **只调用一次** `poseAt`：
+  1. 用 RAW 连续帧的瞬时位移做 EMA，驱动 filtered/raw 混合（静止时噪声不会把 alpha 顶起来）；
+  2. 位姿误差自适应向 raw 追平；
+  3. 线速度死区 + 最大 0.2 标记宽的外推；
+  4. 四元数半程 slerp 做渲染侧 glide；
+  5. 用 `focalRatio + 帧尺寸` 把标记平面四角投影到 View。
+  视频和追踪框都吃这个 pose 投影。**旧的 QuadSmoother、陀螺仪预测、单应四边形链路已全部删除。**
 - **调度**：`maxTracked=1`（一张照片播放一段视频），丢失时每帧最多尝试 4 个目标；命中即锁定该目标并加载视频。分析线程抬到 `THREAD_PRIORITY_DISPLAY`，避免 CV 被 UI/解码挤到小核。
 - **自检**：设置 → 关于 → **TraceAR 自检**，生成纹理 → 编译 `.tracear` → 合成帧 → 调真实 `.so`，同时显示单应与 6DoF pose 投影误差。
 
@@ -309,7 +315,7 @@ adb install -r ar-portrait-<versionName>.apk
 
 > 例外：README 等文档更新可直接提交到 `main`（不含代码）。
 
-主线版本 **1.2.0**（versionCode 62）；当前实验构建 **1.2.1-exp7**（versionCode 69）。包名 `com.dimerry.artrack`，ABI `arm64-v8a` / `armeabi-v7a`。
+主线版本 **1.2.0**（versionCode 62）；当前实验构建 **1.2.1-exp8**（versionCode 70）。包名 `com.dimerry.artrack`，ABI `arm64-v8a` / `armeabi-v7a`。
 
 ## 开源项目与参考
 
