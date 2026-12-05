@@ -165,6 +165,8 @@ public class MainActivity extends ComponentActivity {
     private float maxZoom = 5f;
     /** 35mm 等效焦距（mm），zoomRatio==1.0 时；<=0 表示未知 */
     private float baseFocalMm = 0f;
+    /** 探测到的真实后置镜头（含厂商隐藏 ID），用于把变焦档标成实际焦距 */
+    private List<CameraLensInfo.Lens> backLenses = new ArrayList<>();
 
     private ExecutorService analysisExecutor;
     /** 单线程串行处理连拍收尾：解码/EXIF/压缩/入库不并发，避免多张 12MP 同时解码 OOM。 */
@@ -1373,11 +1375,37 @@ public class MainActivity extends ComponentActivity {
         zoomRow.removeAllViews();
         zoomChips.clear();
 
-        // 生成档位：优先按 35mm 等效焦距展示（像 16mm/24mm/50mm）；拿不到焦距则退回 ×。
+        // 生成档位：真实镜头标实际等效焦距，数字变焦档标 ×，不再把裁切倍率
+        // 伪装成物理焦距（K20 Pro 的 0.58x/2.03x 两枚镜头才是真实焦段）。
         java.util.List<Float> ratios = new java.util.ArrayList<>();
         java.util.List<String> labels = new java.util.ArrayList<>();
-        if (baseFocalMm > 0.01f) {
-            // 超广角（若设备支持缩到 1x 以下）
+        boolean useLenses = !frontCam && baseFocalMm > 0.01f && !backLenses.isEmpty();
+        if (useLenses) {
+            // 只保留 CameraX 当前变焦范围能到达的真实镜头
+            for (CameraLensInfo.Lens lens : backLenses) {
+                if (ratios.size() >= 4) break;
+                float r = lens.eqMm / baseFocalMm;
+                if (r < minZoom - 0.02f || r > maxZoom + 0.02f) continue;
+                if (nearAnyRatio(ratios, r, 0.12f)) continue;
+                ratios.add(r);
+                labels.add(Math.round(lens.eqMm) + "mm");
+            }
+            // 极端设备连主摄都没匹配上时，至少保留 1x
+            if (ratios.isEmpty() && minZoom <= 1f && maxZoom >= 1f) {
+                ratios.add(1f);
+                labels.add(Math.round(baseFocalMm) + "mm");
+            }
+            // 数字变焦快捷档：用 × 明示不是物理镜头
+            float[] digital = new float[]{2f, 3f, 5f, maxZoom};
+            for (float d : digital) {
+                if (ratios.size() >= 4) break;
+                if (d < minZoom - 0.02f || d > maxZoom + 0.02f) continue;
+                if (nearAnyRatio(ratios, d, 0.12f)) continue;
+                ratios.add(d);
+                labels.add(formatRatioLabel(d));
+            }
+        } else if (baseFocalMm > 0.01f) {
+            // 拿不到镜头清单（前置/老设备）：维持原来的等效焦距估算
             if (minZoom < 0.95f) {
                 float uwRatio = minZoom;
                 ratios.add(uwRatio);
@@ -1387,12 +1415,10 @@ public class MainActivity extends ComponentActivity {
             for (float m : muls) {
                 float r = m;
                 if (r < minZoom - 0.01f || r > maxZoom + 0.01f) continue;
-                // 避免和超广角太近
                 if (!ratios.isEmpty() && Math.abs(r - ratios.get(ratios.size() - 1)) < 0.15f) continue;
                 ratios.add(r);
                 labels.add(Math.round(baseFocalMm * r) + "mm");
             }
-            // 如果只有一个档位（少见），至少补一个最大档
             if (ratios.size() == 1 && maxZoom > ratios.get(0) + 0.2f) {
                 ratios.add(maxZoom);
                 labels.add(Math.round(baseFocalMm * maxZoom) + "mm");
@@ -1442,13 +1468,36 @@ public class MainActivity extends ComponentActivity {
     }
 
     private String formatZoomLabel(float ratio) {
-        if (baseFocalMm > 0.01f) {
+        CameraLensInfo.Lens lens = lensAt(ratio);
+        if (lens != null) return Math.round(lens.eqMm) + "mm";
+        if (baseFocalMm > 0.01f && (frontCam || backLenses.isEmpty())) {
             return Math.round(baseFocalMm * ratio) + "mm";
         }
+        return formatRatioLabel(ratio);
+    }
+
+    private static String formatRatioLabel(float ratio) {
         if (Math.abs(ratio - Math.round(ratio)) < 0.05f) {
             return ((int) Math.round(ratio)) + "×";
         }
         return String.format(java.util.Locale.US, "%.1f×", ratio);
+    }
+
+    /** 当前倍率是否正好落在一个真实镜头档位上 */
+    private CameraLensInfo.Lens lensAt(float ratio) {
+        if (frontCam || baseFocalMm <= 0.01f || backLenses.isEmpty()) return null;
+        for (CameraLensInfo.Lens lens : backLenses) {
+            float lensRatio = lens.eqMm / baseFocalMm;
+            if (Math.abs(ratio - lensRatio) <= 0.06f) return lens;
+        }
+        return null;
+    }
+
+    private static boolean nearAnyRatio(java.util.List<Float> values, float ratio, float tol) {
+        for (float v : values) {
+            if (Math.abs(v - ratio) < tol) return true;
+        }
+        return false;
     }
 
 
@@ -2046,6 +2095,7 @@ public class MainActivity extends ComponentActivity {
                 maxZoom = 5f;
             }
             baseFocalMm = computeBaseFocalMm(camera);
+            backLenses = frontCam ? new ArrayList<>() : CameraLensInfo.backLenses(this);
             zoomRatio = 1f;
             try {
                 if (cameraControl != null) cameraControl.setZoomRatio(zoomRatio);
@@ -2061,8 +2111,10 @@ public class MainActivity extends ComponentActivity {
                     + " analysis=" + (analysisUseCase != null ? 1 : 0)
                     + " shot=" + (imageCapture != null ? 1 : 0)
                     + " video=" + (videoReady ? 1 : 0)
-                    + " focalMm=" + baseFocalMm + " zoom=[" + minZoom + "," + maxZoom + "]");
-            Log.i(TAG, "camera bound 4:3, focalMm=" + baseFocalMm + " zoom=" + minZoom + ".." + maxZoom);
+                    + " focalMm=" + baseFocalMm + " zoom=[" + minZoom + "," + maxZoom + "]"
+                    + " lenses=" + CameraLensInfo.summary(this));
+            Log.i(TAG, "camera bound 4:3, focalMm=" + baseFocalMm + " zoom=" + minZoom + ".." + maxZoom
+                    + " lenses=" + CameraLensInfo.summary(this));
             // 相机就绪后就把预录滚起来（仅拍照模式 + 开了动态照片）
             main.postDelayed(this::startRingRecord, 500);
         } catch (Throwable t) {
