@@ -1,6 +1,7 @@
 package com.dimerry.artrack;
 
 import java.awt.image.BufferedImage;
+import java.nio.ByteBuffer;
 import java.util.Locale;
 import java.util.Random;
 
@@ -34,8 +35,12 @@ public final class TracearHostSmoke {
             for (int f = 0; f < 6; f++) {
                 double ox = OX + f * 3, oy = OY + f * 2;
                 byte[] frame = render(marker, ox, oy);
+                ByteBuffer direct = ByteBuffer.allocateDirect(frame.length);
+                direct.put(frame);
+                direct.position(0);
                 long t0 = System.nanoTime();
-                double[] r = TracearNative.nativeProcessY(h, frame, SW, SW, SH, SW, SH, 0, f * 33.0);
+                double[] r = TracearNative.nativeProcessYBuffer(h, direct, SW, frame.length,
+                        SW, SH, SW, SH, 0, f * 33.0);
                 long ms = (System.nanoTime() - t0) / 1_000_000L;
                 if (r == null) throw new AssertionError("processY returned null");
                 int status = (int) r[0];
@@ -49,7 +54,12 @@ public final class TracearHostSmoke {
                 if (status != 0 && err > 3.0) throw new AssertionError("corner error too large");
             }
             // 90° clockwise: 960x720 input -> 720x960 output coordinate space.
-            double[] r = TracearNative.nativeProcessY(h, render(marker, 200, 250), SW, SW, SH, SH, SW, 90, 500.0);
+            byte[] rotated = render(marker, 200, 250);
+            ByteBuffer rotatedBuf = ByteBuffer.allocateDirect(rotated.length);
+            rotatedBuf.put(rotated);
+            rotatedBuf.position(0);
+            double[] r = TracearNative.nativeProcessYBuffer(h, rotatedBuf, SW, rotated.length,
+                    SW, SH, SH, SW, 90, 500.0);
             System.out.println("rot90 status=" + (int) r[0] + " len=" + r.length);
             System.out.println("OK");
         } finally {

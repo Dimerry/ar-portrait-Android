@@ -1,5 +1,7 @@
 package com.dimerry.artrack;
 
+import java.nio.ByteBuffer;
+
 /**
  * Thin JNI binding for the vendored TraceAR Rust tracking core
  * ({@code native/}). One instance of the native engine is created per camera
@@ -67,4 +69,14 @@ final class TracearNative {
                                           int width, int height,
                                           int outWidth, int outHeight,
                                           int rotation, double timestamp);
+
+    /**
+     * Zero-copy variant for CameraX direct Y buffers: no Java byte[] copy and
+     * no JNI array copy. Rotation is folded into the native grayscale pass.
+     */
+    static native double[] nativeProcessYBuffer(long handle, ByteBuffer y,
+                                                int stride, int length,
+                                                int width, int height,
+                                                int outWidth, int outHeight,
+                                                int rotation, double timestamp);
 }

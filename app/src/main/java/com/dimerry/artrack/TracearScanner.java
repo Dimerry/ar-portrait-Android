@@ -32,7 +32,7 @@ final class TracearScanner {
     /** 编译标记时的长边。TraceAR 网页版默认 512，这里留一点余量给远距离目标。 */
     private static final int MARKER_MAX_SIDE = 640;
     /** 运行时输出帧长边；和原 hi 帧 960 对齐，叠加坐标精度不变。 */
-    private static final int FRAME_MAX_SIDE = 960;
+    private static final int FRAME_MAX_SIDE = 640;
     /** 丢失后每帧最多尝试几个目标（TraceAR 多目标检测预算）。 */
     private static final int MAX_PER_FRAME = 4;
     /** 同时只跟踪一个目标：和产品「一张照片播放一段视频」的语义一致。 */
@@ -50,6 +50,8 @@ final class TracearScanner {
         boolean ok;
         int goodMatches;
         int inliers;
+        /** Tracking: attempted patches (fine + optional coarse). Detection: total matches. */
+        int matches;
         float ncc = -1f;
     }
 
@@ -112,6 +114,7 @@ final class TracearScanner {
 
     private byte[] yBuf = new byte[0];
     private volatile float sceneLuma;
+    private boolean loggedPath;
 
     TracearScanner(TargetStore store) {
         this.store = store;
@@ -341,11 +344,27 @@ final class TracearScanner {
         }
         if (w <= 0 || h <= 0) return null;
         int need = w * h;
-        if (yBuf.length != need) yBuf = new byte[need];
+        ImageProxy.PlaneProxy plane = image.getPlanes()[0];
+        ByteBuffer buf = plane.getBuffer();
+        buf.rewind();
+        int rowStride = plane.getRowStride();
+        int minLen = rowStride * (h - 1) + w;
+        boolean direct = buf.isDirect() && plane.getPixelStride() == 1
+                && buf.limit() >= minLen;
+        if (!loggedPath) {
+            loggedPath = true;
+            Log.d(TAG, "y-plane raw=" + w + "x" + h + " stride=" + plane.getRowStride()
+                    + " pixStride=" + plane.getPixelStride() + " direct=" + direct);
+        }
 
         long t0 = System.nanoTime();
-        if (!fillY(image.getPlanes()[0], w, h, yBuf)) return null;
-        updateLuma(yBuf, need);
+        if (direct) {
+            updateLuma(buf, need);
+        } else {
+            if (yBuf.length != need) yBuf = new byte[need];
+            if (!fillY(plane, w, h, yBuf)) return null;
+            updateLuma(yBuf, need);
+        }
         int rot = ((rotation % 360) + 360) % 360;
         int rw = (rot == 90 || rot == 270) ? h : w;
         int rh = (rot == 90 || rot == 270) ? w : h;
@@ -366,7 +385,12 @@ final class TracearScanner {
                     return sr;
                 }
                 long nativeStart = System.nanoTime();
-                raw = TracearNative.nativeProcessY(handle, yBuf, w, w, h, ow, oh, rot, tsMs);
+                if (direct) {
+                    raw = TracearNative.nativeProcessYBuffer(handle, buf,
+                            rowStride, buf.limit(), w, h, ow, oh, rot, tsMs);
+                } else {
+                    raw = TracearNative.nativeProcessY(handle, yBuf, w, w, h, ow, oh, rot, tsMs);
+                }
                 long nativeNs = System.nanoTime() - nativeStart;
                 if (raw == null) return null;
                 return toResult(raw, ow, oh, w, h, rot, tsMs, prepNs - t0, nativeNs);
@@ -424,6 +448,7 @@ final class TracearScanner {
         sr.quality = (float) raw[base + 12];
         sr.result.ok = true;
         sr.result.inliers = (int) raw[base + 10];
+        sr.result.matches = (int) raw[base + 11];
         sr.result.goodMatches = sr.result.inliers;
         sr.result.ncc = (float) raw[base + 12];
         sr.storeIdx = storeIndices[best];
@@ -491,6 +516,17 @@ final class TracearScanner {
         int cnt = 0;
         for (int i = 0; i < n; i += 16) {
             sum += y[i] & 0xFF;
+            cnt++;
+        }
+        sceneLuma = cnt > 0 ? (float) sum / cnt : 0f;
+    }
+
+    private void updateLuma(ByteBuffer buf, int n) {
+        int limit = Math.min(n, buf.limit());
+        long sum = 0;
+        int cnt = 0;
+        for (int i = 0; i < limit; i += 16) {
+            sum += buf.get(i) & 0xFF;
             cnt++;
         }
         sceneLuma = cnt > 0 ? (float) sum / cnt : 0f;

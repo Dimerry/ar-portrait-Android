@@ -16,7 +16,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use jni::objects::{JByteArray, JClass, JDoubleArray, JIntArray};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JDoubleArray, JIntArray};
 use jni::sys::{jbyteArray, jdouble, jdoubleArray, jint, jintArray, jlong};
 use jni::JNIEnv;
 use tracear_core::image::GrayImage;
@@ -79,6 +79,7 @@ unsafe fn engine_mut<'a>(handle: jlong) -> Result<&'a mut Engine, String> {
     Ok(&mut *(handle as *mut Engine))
 }
 
+#[cfg(test)]
 fn gray_from_y_plane(y: &[u8], stride: usize, w: usize, h: usize) -> Result<GrayImage, String> {
     if w == 0 || h == 0 {
         return Err("frame dimensions must be positive".into());
@@ -97,7 +98,76 @@ fn gray_from_y_plane(y: &[u8], stride: usize, w: usize, h: usize) -> Result<Gray
     Ok(GrayImage::from_vec(w, h, data))
 }
 
+/// Convert a Y plane directly into a rotated grayscale frame in one pass.
+/// This avoids allocating the unrotated image and then copying it again just
+/// to rotate. `stride` may include row padding.
+fn gray_from_y_plane_rotated(
+    y: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    rot: i32,
+) -> Result<GrayImage, String> {
+    if w == 0 || h == 0 {
+        return Err("frame dimensions must be positive".into());
+    }
+    if stride < w || y.len() < stride * (h - 1) + w {
+        return Err("y-plane buffer/stride does not match dimensions".into());
+    }
+    let rot = ((rot % 360) + 360) % 360;
+    match rot {
+        90 => {
+            // dest (h, w); source (x, y) -> dest (h-1-y, x)
+            let mut out = GrayImage::new(h, w);
+            for y0 in 0..h {
+                let row = &y[y0 * stride..y0 * stride + w];
+                let dest_x = h - 1 - y0;
+                for x0 in 0..w {
+                    out.data[x0 * h + dest_x] = row[x0];
+                }
+            }
+            Ok(out)
+        }
+        180 => {
+            let mut out = GrayImage::new(w, h);
+            for y0 in 0..h {
+                let row = &y[y0 * stride..y0 * stride + w];
+                let dest_y = h - 1 - y0;
+                for x0 in 0..w {
+                    out.data[dest_y * w + (w - 1 - x0)] = row[x0];
+                }
+            }
+            Ok(out)
+        }
+        270 => {
+            // dest (h, w); source (x, y) -> dest (y, w-1-x)
+            let mut out = GrayImage::new(h, w);
+            for y0 in 0..h {
+                let row = &y[y0 * stride..y0 * stride + w];
+                let dest_x = y0;
+                for x0 in 0..w {
+                    out.data[(w - 1 - x0) * h + dest_x] = row[x0];
+                }
+            }
+            Ok(out)
+        }
+        _ => {
+            if stride == w {
+                Ok(GrayImage::from_vec(w, h, y[..w * h].to_vec()))
+            } else {
+                let mut data = Vec::with_capacity(w * h);
+                for row in 0..h {
+                    let start = row * stride;
+                    data.extend_from_slice(&y[start..start + w]);
+                }
+                Ok(GrayImage::from_vec(w, h, data))
+            }
+        }
+    }
+}
+
 /// Rotate clockwise by `rot` degrees (CameraX `rotationDegrees` convention).
+#[cfg(test)]
 fn rotate(gray: GrayImage, rot: i32) -> GrayImage {
     let rot = ((rot % 360) + 360) % 360;
     let (w, h) = (gray.w, gray.h);
@@ -431,6 +501,93 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeFocalRatio(
     }
 }
 
+fn process_y_slice(
+    session: &mut Session,
+    y: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    ow: usize,
+    oh: usize,
+    rotation: i32,
+    timestamp_ms: f64,
+) -> Result<Vec<f64>, String> {
+    let gray = gray_from_y_plane_rotated(y, stride, w, h, rotation)?;
+    let gray = if gray.w == ow && gray.h == oh { gray } else { gray.resize_area(ow, oh) };
+    let results = session.process(&gray, timestamp_ms);
+    let mut out = Vec::with_capacity(results.len() * RESULT_STRIDE);
+    encode_results(&results, session.focal_ratio(), &mut out);
+    Ok(out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeProcessYBuffer(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    y: JByteBuffer,
+    stride: jint,
+    len: jint,
+    width: jint,
+    height: jint,
+    out_width: jint,
+    out_height: jint,
+    rotation: jint,
+    timestamp_ms: jdouble,
+) -> jdoubleArray {
+    let (w, h) = (width.max(0) as usize, height.max(0) as usize);
+    let (ow, oh) = (out_width.max(0) as usize, out_height.max(0) as usize);
+    let stride = stride.max(0) as usize;
+    let len = len.max(0) as usize;
+    if w == 0 || h == 0 || ow == 0 || oh == 0 {
+        throw(&mut env, "frame dimensions must be positive");
+        return std::ptr::null_mut();
+    }
+    if stride < w {
+        throw(&mut env, "y-plane stride is smaller than width");
+        return std::ptr::null_mut();
+    }
+    if len < stride * (h - 1) + w {
+        throw(&mut env, "direct y-plane buffer is shorter than stride*(height-1)+width");
+        return std::ptr::null_mut();
+    }
+    let ptr = match env.get_direct_buffer_address(&y) {
+        Ok(p) => p,
+        Err(e) => {
+            throw(&mut env, &format!("get direct y-plane address: {e}"));
+            return std::ptr::null_mut();
+        }
+    };
+    if ptr.is_null() {
+        throw(&mut env, "direct y-plane buffer has no address");
+        return std::ptr::null_mut();
+    }
+    // SAFETY: the Java ByteBuffer is a live local reference for the duration of
+    // this JNI call; direct buffer memory cannot move. The caller validated that
+    // the buffer covers stride*(height-1)+width.
+    let data = unsafe { std::slice::from_raw_parts(ptr, len) };
+    match guarded(&mut env, || {
+        let e = unsafe { engine_mut(handle)? };
+        process_y_slice(&mut e.session, data, stride, w, h, ow, oh, rotation, timestamp_ms)
+    }) {
+        Some(out) => {
+            let arr = match env.new_double_array(out.len() as i32) {
+                Ok(a) => a,
+                Err(e) => {
+                    throw(&mut env, &format!("allocate result array: {e}"));
+                    return std::ptr::null_mut();
+                }
+            };
+            if let Err(e) = env.set_double_array_region(&arr, 0, &out) {
+                throw(&mut env, &format!("write result array: {e}"));
+                return std::ptr::null_mut();
+            }
+            arr.into_raw()
+        }
+        None => std::ptr::null_mut(),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeProcessY(
     mut env: JNIEnv,
@@ -464,18 +621,8 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeProcessY(
         }
     };
     match guarded(&mut env, || {
-        let gray = gray_from_y_plane(&data, stride, w, h)?;
-        let gray = rotate(gray, rotation);
-        let gray = if gray.w == ow && gray.h == oh {
-            gray
-        } else {
-            gray.resize_area(ow, oh)
-        };
         let e = unsafe { engine_mut(handle)? };
-        let results = e.session.process(&gray, timestamp_ms);
-        let mut out = Vec::with_capacity(results.len() * RESULT_STRIDE);
-        encode_results(&results, e.session.focal_ratio(), &mut out);
-        Ok(out)
+        process_y_slice(&mut e.session, &data, stride, w, h, ow, oh, rotation, timestamp_ms)
     }) {
         Some(out) => {
             let arr = match env.new_double_array(out.len() as i32) {

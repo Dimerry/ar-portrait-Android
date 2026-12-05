@@ -1864,7 +1864,17 @@ public class MainActivity extends ComponentActivity {
 
     private void startCamera() {
         if (tracearScanner == null) return;
-        if (analysisExecutor == null) analysisExecutor = Executors.newSingleThreadExecutor();
+        if (analysisExecutor == null) {
+            // CV 分析线程默认可能落在小核；抬到 DISPLAY 优先级，避免被 UI/解码线程挤下去。
+            analysisExecutor = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(() -> {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+                    r.run();
+                }, "camera-analysis");
+                t.setDaemon(true);
+                return t;
+            });
+        }
 
         ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(this);
         future.addListener(() -> {
@@ -1931,7 +1941,7 @@ public class MainActivity extends ComponentActivity {
         // 扫描模式直接要 960×720：TraceAR 内部按长边 960 输出，少一次缩放/拷贝，
         // 位姿投影的像素精度也保持不变。拍照模式的分析流只服务滤镜预览，
         // 提到 1920×1440 换取更锐的取景画面。
-        Size analysisSize = scanMode ? new Size(960, 720) : new Size(1920, 1440);
+        Size analysisSize = scanMode ? new Size(640, 480) : new Size(1920, 1440);
         ResolutionSelector analysisRs = new ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                 .setResolutionStrategy(new ResolutionStrategy(analysisSize,
@@ -2414,10 +2424,10 @@ public class MainActivity extends ComponentActivity {
             if ((quadTrace++ % 20) == 0) {
                 long capturedToCb = sr.arriveMs > 0 ? sr.arriveMs - sr.tsMs : -1;
                 Trace.log("Pose", String.format(Locale.US,
-                        "status=%d inliers=%d q=%.2f t=%.3f,%.3f,%.3f"
+                        "status=%d inliers=%d/%d q=%.2f t=%.3f,%.3f,%.3f"
                                 + " lag=%.1f/%.1f fs=%dx%d lat=%d an=%d native=%.1f"
                                 + " que=%d fps=%.0f",
-                        sr.status, inliers, sr.quality,
+                        sr.status, inliers, sr.result.matches, sr.quality,
                         sr.poseT[0], sr.poseT[1], sr.poseT[2],
                         sr.posLagS * 1000, sr.rotLagS * 1000,
                         sr.frameW, sr.frameH, now - sr.tsMs, sr.latencyMs,
@@ -2471,10 +2481,10 @@ public class MainActivity extends ComponentActivity {
 
             String state = sr.tracked ? "跟踪" : (ok ? "检测" : "扫描");
             metricText.setText(String.format(Locale.US,
-                    "命中 #%d · %s · 内点 %d · 质量 %.2f\n"
+                    "命中 #%d · %s · 内点 %d/%d · 质量 %.2f\n"
                             + "本帧比 %d/%d · %.1f fps · 耗时 %d ms\n"
                             + "Rust %.1f ms · 位姿 z=%.2f · 帧 %dx%d · rot %d",
-                    hitIdx, state, inliers, sr.quality,
+                    hitIdx, state, inliers, sr.result.matches, sr.quality,
                     sr.scanned, sr.total, fps, sr.latencyMs,
                     sr.stats.nativeMs, sr.poseT[2], sr.frameW, sr.frameH, sr.rotation));
         }

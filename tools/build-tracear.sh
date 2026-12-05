@@ -73,10 +73,23 @@ for abi in $TARGETS; do
   fi
 
   echo "==> tracear $abi ($triple)"
+  # aarch64 基线就带 NEON，显式写出来让 LLVM 放心走向量化；
+  # armv7 默认不带 NEON（极老设备可能没有），需要时用 TRACEAR_ARMV7_NEON=1。
+  # TRACEAR_CPU 可指定目标 CPU（如 cortex-a76）做本地实验，默认保持通用。
+  extra_flags=""
+  if [ "$abi" = "arm64-v8a" ]; then
+    extra_flags="-C target-feature=+neon"
+  elif [ "${TRACEAR_ARMV7_NEON:-0}" = "1" ]; then
+    extra_flags="-C target-feature=+neon"
+  fi
+  if [ -n "${TRACEAR_CPU:-}" ]; then
+    extra_flags="$extra_flags -C target-cpu=${TRACEAR_CPU}"
+  fi
   env \
     "CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_LINKER=$linker" \
     "CC_${triple//-/_}=$linker" \
     "AR_${triple//-/_}=$TOOLCHAIN/bin/llvm-ar" \
+    "RUSTFLAGS=${RUSTFLAGS:-} $extra_flags" \
     cargo build --release --manifest-path native/Cargo.toml --target "$triple"
 
   mkdir -p "$OUT_ROOT/$abi"
