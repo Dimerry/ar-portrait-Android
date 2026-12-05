@@ -1,5 +1,6 @@
 package com.dimerry.artrack;
 
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -39,10 +40,6 @@ public class SettingsActivity extends ComponentActivity {
     private static final String TAG = "Settings";
     static final String PREFS = "artrack";
     static final String K_HEIF = "capture_heif";
-    /** 陀螺仪补偿：把上一帧位姿按实测转角推到预览末帧时刻 */
-    static final String K_PREDICT = "gyro_predict";
-    /** 陀螺补偿强度：把位姿往前推多少毫秒（0/20/40/60） */
-    static final String K_PRED_SPAN = "predict_span_ms";
     /** 旧版布尔值：叠加视频时是否画追踪框（仅用于迁移到 K_BORDER_MODE） */
     static final String K_BORDER_VIDEO = "border_with_video";
     /**
@@ -162,8 +159,7 @@ public class SettingsActivity extends ComponentActivity {
                         v -> startActivity(new Intent(this, PhotoLibraryActivity.class))),
                 row("回收站", store.trashSize() + " 张 · 保留 30 天", null,
                         v -> startActivity(new Intent(this, TrashActivity.class))),
-                row("清除目标库", store.size() + " 个目标", ModeKit.danger(this),
-                        v -> confirmClearLibrary()),
+                syncRow(),
         });
 
         // ---- 拍摄 ----
@@ -173,16 +169,8 @@ public class SettingsActivity extends ComponentActivity {
                             sp.edit().putBoolean(K_HEIF, !captureMotion()).apply();
                             refresh();
                         }),
-                row("陀螺仪补偿", gyroPredict() ? "开启（扫视时四角更跟手）" : "关闭",
-                        gyroPredict() ? UiKit.OK : null, v -> {
-                            sp.edit().putBoolean(K_PREDICT, !gyroPredict()).apply();
-                            refresh();
-                        }),
-                row("补偿强度", predSpan() + " ms", null, v -> {
-                            int next = predSpan() >= 100 ? 0 : predSpan() + 20;
-                            sp.edit().putInt(K_PRED_SPAN, next).apply();
-                            refresh();
-                        }),
+                row("识别引擎", TracearScanner.available() ? "TraceAR · Rust · 6DoF" : "native 未加载",
+                        TracearScanner.available() ? UiKit.OK : null, null),
                 row("显示追踪框", borderText(), borderMode() == BORDER_OFF ? null : UiKit.OK, v -> {
                     int next = (borderMode() + 1) % 3;
                     sp.edit().putInt(K_BORDER_MODE, next).apply();
@@ -198,23 +186,31 @@ public class SettingsActivity extends ComponentActivity {
                     recreate();
                 }),
                 row("检查更新", "GitHub Release", null, v -> checkUpdate()),
+                row("TraceAR 自检", TracearScanner.available() ? "编译 + 合成帧 → 检查 JNI" : "native 库未加载",
+                        null, v -> runTracearSelfTest()),
                 row("错误日志", "崩溃与运行轨迹", null, v -> crashDialog()),
         });
     }
 
-    private void confirmClearLibrary() {
-        if (store.size() == 0) {
-            toast("目标库已经是空的");
-            return;
-        }
-        Dialogs.message(this, "清除目标库",
-                "清除本机 " + store.size() + " 个识别目标和特征缓存？照片库数据库记录不会删除。",
-                "清除", "取消", d -> {
-                    d.dismiss();
-                    store.clear();
-                    toast("本地目标库已清除");
-                    refresh();
-                });
+    /** 本地目标库：点击同步（重载索引），长按清除（与主线版交互一致） */
+    private View syncRow() {
+        View r = row("同步目标库", store.size() + " 个目标", null, v -> {
+            store.reload();
+            toast("目标库已同步（" + store.size() + " 个）");
+            refresh();
+        });
+        r.setOnLongClickListener(v -> {
+            Dialogs.message(this, "清除目标库",
+                    "清除本机 " + store.size() + " 个识别目标和特征缓存？照片库数据库记录不会删除。",
+                    "清除", "取消", d -> {
+                        d.dismiss();
+                        store.clear();
+                        toast("本地目标库已清除");
+                        refresh();
+                    });
+            return true;
+        });
+        return r;
     }
 
     private void addSection(String title, View[] rows) {
@@ -298,10 +294,6 @@ public class SettingsActivity extends ComponentActivity {
         return sp.getBoolean(K_HEIF, false);
     }
 
-    private int predSpan() {
-        return sp.getInt(K_PRED_SPAN, 40);
-    }
-
     private int borderMode() {
         if (sp.contains(K_BORDER_MODE)) return sp.getInt(K_BORDER_MODE, BORDER_OFF);
         return sp.getBoolean(K_BORDER_VIDEO, false) ? BORDER_ON : BORDER_OFF;
@@ -316,10 +308,6 @@ public class SettingsActivity extends ComponentActivity {
             default:
                 return "已关闭";
         }
-    }
-
-    private boolean gyroPredict() {
-        return sp.getBoolean(K_PREDICT, true);
     }
 
     private int versionCode() {
@@ -556,5 +544,25 @@ public class SettingsActivity extends ComponentActivity {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private void runTracearSelfTest() {
+        if (!TracearScanner.available()) {
+            toast("libtracear.so 未加载（检查 APK 的 lib/ 目录）");
+            return;
+        }
+        toast("TraceAR 自检运行中…");
+        new Thread(() -> {
+            final String r = TracearSelfTest.run();
+            Log.i(TAG, "tracear selftest:\n" + r);
+            main.post(() -> {
+                if (destroyed || isFinishing()) return;
+                new AlertDialog.Builder(this)
+                        .setTitle("TraceAR 自检")
+                        .setMessage(r)
+                        .setPositiveButton("好", null)
+                        .show();
+            });
+        }, "tracear-selftest").start();
     }
 }

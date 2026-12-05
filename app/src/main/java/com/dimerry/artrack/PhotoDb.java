@@ -17,7 +17,7 @@ import java.util.List;
 public final class PhotoDb extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "photo_album.db";
-    private static final int DB_VER = 1;
+    private static final int DB_VER = 2;
     private static final String T_PHOTO = "photo";
 
     private static volatile PhotoDb instance;
@@ -49,6 +49,8 @@ public final class PhotoDb extends SQLiteOpenHelper {
         public long sizeBytes;
         /** 对应 TargetStore 中的文件名（target_*.jpg），用于识别/回收站联动 */
         public String targetFile;
+        /** 最近修改时间（ms），重命名时更新 */
+        public long updatedAt;
 
         public boolean hasVideo() {
             return videoPath != null && !videoPath.isEmpty()
@@ -78,7 +80,8 @@ public final class PhotoDb extends SQLiteOpenHelper {
                 + "video_path TEXT,"
                 + "created_at INTEGER NOT NULL,"
                 + "size_bytes INTEGER NOT NULL DEFAULT 0,"
-                + "target_file TEXT"
+                + "target_file TEXT,"
+                + "updated_at INTEGER NOT NULL DEFAULT 0"
                 + ")");
         db.execSQL("CREATE INDEX idx_photo_created ON " + T_PHOTO + "(created_at DESC)");
         db.execSQL("CREATE INDEX idx_photo_target ON " + T_PHOTO + "(target_file)");
@@ -86,7 +89,9 @@ public final class PhotoDb extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // v1: 初始版本
+        if (oldVersion < 2) {
+            try { db.execSQL("ALTER TABLE " + T_PHOTO + " ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0"); } catch (Throwable ignore) {}
+        }
     }
 
     public synchronized long insert(Photo p) {
@@ -98,6 +103,7 @@ public final class PhotoDb extends SQLiteOpenHelper {
         cv.put("created_at", p.createdAt > 0 ? p.createdAt : System.currentTimeMillis());
         cv.put("size_bytes", p.sizeBytes);
         cv.put("target_file", p.targetFile);
+        cv.put("updated_at", p.updatedAt);
         long id = getWritableDatabase().insert(T_PHOTO, null, cv);
         p.id = id;
         return id;
@@ -142,6 +148,18 @@ public final class PhotoDb extends SQLiteOpenHelper {
         getWritableDatabase().update(T_PHOTO, cv, "id=?", new String[]{String.valueOf(id)});
     }
 
+    /** 重命名照片（只改显示名） */
+    public synchronized boolean updateName(long id, String name) {
+        if (id <= 0) return false;
+        String n = name == null ? "" : name.trim();
+        if (n.isEmpty()) return false;
+        ContentValues cv = new ContentValues();
+        cv.put("name", n);
+        cv.put("updated_at", System.currentTimeMillis());
+        return getWritableDatabase().update(T_PHOTO, cv, "id=?",
+                new String[]{String.valueOf(id)}) > 0;
+    }
+
     public synchronized void updateTargetFile(long id, String targetFile) {
         ContentValues cv = new ContentValues();
         cv.put("target_file", targetFile);
@@ -176,6 +194,8 @@ public final class PhotoDb extends SQLiteOpenHelper {
         p.createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"));
         p.sizeBytes = c.getLong(c.getColumnIndexOrThrow("size_bytes"));
         p.targetFile = c.getString(c.getColumnIndexOrThrow("target_file"));
+        int ui = c.getColumnIndex("updated_at");
+        p.updatedAt = ui >= 0 ? c.getLong(ui) : 0;
         return p;
     }
 

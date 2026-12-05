@@ -299,21 +299,39 @@ public class PhotoLibraryActivity extends ComponentActivity {
         frame.addView(iv, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, size));
 
+        LinearLayout nameRow = new LinearLayout(this);
+        nameRow.setOrientation(LinearLayout.HORIZONTAL);
+        nameRow.setGravity(Gravity.CENTER_VERTICAL);
+        nameRow.setPadding(dp(4), dp(3), dp(4), dp(3));
+
         TextView name = new TextView(this);
-        String cellName = store.name(idx);
-        // 有叠加视频加播放角标；没有就明示「无视频」，进大图可匹配视频
-        if (store.videoFile(idx) != null) {
-            cellName = "▶ " + cellName;
-        } else {
-            cellName = cellName + " · 无视频";
+        String dn = store.name(idx);
+        if (dn == null || dn.trim().isEmpty()) {
+            java.util.List<TargetStore.Item> items = store.items();
+            if (idx < items.size() && items.get(idx).added > 0) {
+                dn = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                        .format(new java.util.Date(items.get(idx).added));
+            } else {
+                dn = "照片";
+            }
         }
-        name.setText(cellName);
+        name.setText(dn);
         name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         name.setTextColor(ModeKit.sub(this));
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        name.setPadding(dp(4), dp(3), dp(4), dp(3));
-        frame.addView(name, new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        nameRow.addView(name, nlp);
+
+        // 无视频时显示与云端一致的「无视频」小图标（摄像机+斜杠），不把状态混进名字
+        if (store.videoFile(idx) == null) {
+            View icon = new NoVideoIcon(this);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(12), dp(12));
+            ilp.setMarginStart(dp(4));
+            nameRow.addView(icon, ilp);
+        }
+        frame.addView(nameRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
@@ -429,11 +447,12 @@ public class PhotoLibraryActivity extends ComponentActivity {
                     fail++;
                     continue;
                 }
-                String name = PhotoImport.simpleName(raw);
-                if (name.isEmpty()) {
-                    name = "上传 " + new SimpleDateFormat("MM-dd HH:mm", Locale.US)
-                            .format(new Date(stamp));
-                }
+                long taken = PhotoImport.takenTime(this, u);
+                if (taken <= 0) taken = PhotoImport.takenTime(prep.image);
+                long nameTime = taken > 0 ? taken : stamp;
+                // 强制按图片创建时间命名（yyyy-MM-dd HH:mm:ss）
+                String name = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                        .format(new Date(nameTime));
                 File saved = persistVideo(prep.video, stamp + i);
                 int added = store.add(bmp, name, null, saved == null ? null : saved.getAbsolutePath());
                 bmp.recycle();
@@ -450,7 +469,7 @@ public class PhotoLibraryActivity extends ComponentActivity {
                     p.name = name;
                     p.imagePath = img.getAbsolutePath();
                     p.videoPath = saved == null ? null : saved.getAbsolutePath();
-                    p.createdAt = stamp;
+                    p.createdAt = nameTime;
                     p.sizeBytes = img.length();
                     p.targetFile = store.file(added);
                     PhotoDb.get(PhotoLibraryActivity.this).insert(p);
@@ -502,11 +521,12 @@ public class PhotoLibraryActivity extends ComponentActivity {
                 return;
             }
 
-            String name = PhotoImport.simpleName(photoRaw);
-            if (name.isEmpty()) {
-                name = "上传 " + new SimpleDateFormat("MM-dd HH:mm", Locale.US)
-                        .format(new Date(stamp));
-            }
+            long taken = PhotoImport.takenTime(this, pickPhoto);
+            if (taken <= 0) taken = PhotoImport.takenTime(prep.image);
+            long nameTime = taken > 0 ? taken : stamp;
+            // 强制按图片创建时间命名（yyyy-MM-dd HH:mm:ss）
+            String name = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                    .format(new Date(nameTime));
             File saved = persistVideo(prep.video, stamp);
             int added = store.add(bmp, name, null, saved == null ? null : saved.getAbsolutePath());
             bmp.recycle();
@@ -521,7 +541,7 @@ public class PhotoLibraryActivity extends ComponentActivity {
                 p.name = name;
                 p.imagePath = img.getAbsolutePath();
                 p.videoPath = saved == null ? null : saved.getAbsolutePath();
-                p.createdAt = stamp;
+                p.createdAt = nameTime;
                 p.sizeBytes = img.length();
                 p.targetFile = store.file(added);
                 PhotoDb.get(PhotoLibraryActivity.this).insert(p);
@@ -556,5 +576,41 @@ public class PhotoLibraryActivity extends ComponentActivity {
 
     private void toast(String s) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    /** 「无视频」小图标：摄像机外形 + 一道斜杠，与云端相册一致 */
+    private static class NoVideoIcon extends View {
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path lens = new android.graphics.Path();
+
+        NoVideoIcon(android.content.Context c) {
+            super(c);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(dpF(1.1f));
+            paint.setColor(ModeKit.sub(c));
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+        }
+
+        private float dpF(float v) {
+            return UiKit.dp(getContext(), v);
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            float w = getWidth(), h = getHeight();
+            float l = w * 0.10f, t = h * 0.26f;
+            float bw = w * 0.58f, bh = h * 0.48f;
+            float r = dpF(1.4f);
+            c.drawRoundRect(l, t, l + bw, t + bh, r, r, paint);
+            lens.reset();
+            lens.moveTo(l + bw + dpF(0.8f), t + bh * 0.22f);
+            lens.lineTo(w - dpF(0.8f), t);
+            lens.lineTo(w - dpF(0.8f), t + bh);
+            lens.lineTo(l + bw + dpF(0.8f), t + bh * 0.78f);
+            lens.close();
+            c.drawPath(lens, paint);
+            c.drawLine(l, h - dpF(0.6f), w - dpF(0.6f), t, paint);
+        }
     }
 }

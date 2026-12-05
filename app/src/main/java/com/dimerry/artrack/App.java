@@ -31,12 +31,8 @@ public class App extends Application {
             ver = 1;
         }
         if (ver < 2) {
-            // v2：陀螺仪补偿改成默认开启、补偿强度默认 40ms（用户实测扫视更跟手）
-            sp.edit()
-                    .putBoolean(SettingsActivity.K_PREDICT, true)
-                    .putInt(SettingsActivity.K_PRED_SPAN, 40)
-                    .putInt("defaults_v", 2)
-                    .apply();
+            // v2 曾经写入陀螺仪补偿默认值；该链路已移除，只推进版本号。
+            sp.edit().putInt("defaults_v", 2).apply();
         }
     }
 }

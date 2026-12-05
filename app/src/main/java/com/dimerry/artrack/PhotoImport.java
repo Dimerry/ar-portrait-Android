@@ -61,6 +61,54 @@ final class PhotoImport {
         }
     }
 
+    /** 读取照片创建时间（EXIF DateTimeOriginal / DateTimeDigitized / DateTime），失败返回 0 */
+    static long takenTime(Context ctx, Uri uri) {
+        InputStream in = null;
+        try {
+            in = ctx.getContentResolver().openInputStream(uri);
+            if (in == null) return 0;
+            return exifTime(new ExifInterface(in));
+        } catch (Throwable t) {
+            return 0;
+        } finally {
+            close(in);
+        }
+    }
+
+    static long takenTime(File f) {
+        if (f == null || !f.isFile()) return 0;
+        try {
+            return exifTime(new ExifInterface(f.getAbsolutePath()));
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static long exifTime(ExifInterface exif) {
+        String[] tags = {ExifInterface.TAG_DATETIME_ORIGINAL,
+                ExifInterface.TAG_DATETIME_DIGITIZED, ExifInterface.TAG_DATETIME};
+        for (String tag : tags) {
+            long t = parseExifTime(exif.getAttribute(tag));
+            if (t > 0) return t;
+        }
+        return 0;
+    }
+
+    private static long parseExifTime(String v) {
+        if (v == null) return 0;
+        v = v.trim();
+        if (v.isEmpty()) return 0;
+        try {
+            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat(
+                    "yyyy:MM:dd HH:mm:ss", java.util.Locale.US);
+            fmt.setLenient(false);
+            java.util.Date d = fmt.parse(v);
+            return d == null ? 0 : d.getTime();
+        } catch (Throwable ignore) {
+            return 0;
+        }
+    }
+
     /** 相册里的显示名（已去掉路径与非法字符），取不到时用时间戳兜底 */
     static String displayName(Context ctx, Uri uri) {
         String fallback = "photo_" + System.currentTimeMillis() + ".jpg";

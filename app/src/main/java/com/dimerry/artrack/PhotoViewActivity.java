@@ -54,6 +54,7 @@ public class PhotoViewActivity extends ComponentActivity {
     private TextView playBtn;
     private TextView changeBtn;
     private TextView sub;
+    private TextView titleView;
     private String addedLine = "";
 
     @Override
@@ -102,14 +103,14 @@ public class PhotoViewActivity extends ComponentActivity {
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = new TextView(this);
-        title.setText(store.name(idx));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
-        title.setSingleLine(true);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        title.setTextColor(ModeKit.text(this));
-        titles.addView(title);
+        titleView = new TextView(this);
+        titleView.setText(displayName());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        titleView.setTextColor(ModeKit.text(this));
+        titles.addView(titleView);
 
         sub = new TextView(this);
         long added = 0;
@@ -158,6 +159,19 @@ public class PhotoViewActivity extends ComponentActivity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         plp.setMarginEnd(dp(8));
         row.addView(playBtn, plp);
+
+        TextView renameBtn = new TextView(this);
+        renameBtn.setText("重命名");
+        renameBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        renameBtn.setTextColor(ModeKit.text(this));
+        renameBtn.setGravity(Gravity.CENTER);
+        renameBtn.setPadding(dp(14), dp(12), dp(14), dp(12));
+        renameBtn.setBackground(ModeKit.pill(this, false));
+        renameBtn.setOnClickListener(v -> renameCurrent());
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.setMarginEnd(dp(8));
+        row.addView(renameBtn, rlp);
 
         // 已有视频才出现「更改视频」
         changeBtn = new TextView(this);
@@ -294,6 +308,35 @@ public class PhotoViewActivity extends ComponentActivity {
         Intent i = new Intent(this, VideoPlayerActivity.class);
         i.putExtra(VideoPlayerActivity.EXTRA_PATH, videoPath);
         startActivity(i);
+    }
+
+    private String displayName() {
+        String n = store.name(idx);
+        if (n != null && !n.trim().isEmpty()) return n;
+        java.util.List<TargetStore.Item> items = store.items();
+        if (idx < items.size() && items.get(idx).added > 0) {
+            return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date(items.get(idx).added));
+        }
+        return "照片";
+    }
+
+    private void renameCurrent() {
+        android.widget.EditText input = Dialogs.input(this, "新的作品名称", displayName(), false);
+        Dialogs.content(this, "重命名作品", input, "保存", "取消", d -> {
+            d.dismiss();
+            final String name = input.getText().toString().trim();
+            if (name.isEmpty()) {
+                toast("名称不能为空");
+                return;
+            }
+            store.setName(idx, name);
+            PhotoDb pdb = PhotoDb.get(PhotoViewActivity.this);
+            PhotoDb.Photo rec = pdb.byTargetFile(store.file(idx));
+            if (rec != null) pdb.updateName(rec.id, name);
+            if (titleView != null) titleView.setText(name);
+            toast("已重命名");
+        });
     }
 
     private void confirmTrash() {

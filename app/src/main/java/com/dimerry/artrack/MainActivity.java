@@ -14,7 +14,6 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
-import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -80,8 +79,6 @@ import androidx.exifinterface.media.ExifInterface;
 
 import com.google.common.util.concurrent.ListenableFuture;
 
-import org.opencv.android.OpenCVLoader;
-
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -89,11 +86,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -145,27 +140,6 @@ public class MainActivity extends ComponentActivity {
     private int insetBottom = 0;
     private final List<TextView> zoomChips = new ArrayList<>();
 
-    // ---- 专业模式 ----
-    /** 专业模式：显示焦距弧条 + WB/ISO/快门/EV 四项手动参数 */
-    private boolean proMode;
-    private TextView proBtn;
-    private FocusArcView focusArc;
-    private LinearLayout proColumn;
-    /** 展开后的无级滑杆（在参数列下方，横向） */
-    private LinearLayout proBar;
-    /** 白平衡的第二根条（红绿微调），只有 WB 展开时才出现 */
-    private LinearLayout proBar2;
-    /** 竖排参数里正在展开的那一项：wb / iso / shutter / ev，null = 收起 */
-    private String proExpanded;
-    private final ProCamera proCamera = new ProCamera();
-    private Integer proIso;
-    private Long proShutterNs;
-    private Integer proWbKelvin;
-    /** 白平衡红绿微调：正 = 品红，负 = 绿 */
-    private int proTint;
-    private float proEv;
-    private static final int PRO_BLUE = Color.parseColor("#2F6BFF");
-
     // ---- 状态 ----
     private TargetStore store;
     private int currentIdx = -1;
@@ -187,6 +161,7 @@ public class MainActivity extends ComponentActivity {
     private boolean metricsOpen = false;
     private boolean tracking = false;
     private float zoomRatio = 1f;
+    private float minZoom = 1f;
     private float maxZoom = 5f;
 
     private ExecutorService analysisExecutor;
@@ -198,15 +173,8 @@ public class MainActivity extends ComponentActivity {
     });
     private ProcessCameraProvider cameraProvider;
     private TrackerAnalyzer analyzer;
-    private FeatureMatcher matcher;
-    /** 目标库正在预热：状态栏显示进度，同时阻止重复发起（否则会 clearTargets 重来） */
-    private volatile boolean matcherLoading = false;
-    private volatile int matcherLoadDone = 0;
-    private volatile int matcherLoadTotal = 0;
-    /** 重建代次：只有最新一代的线程允许改状态/收尾 */
-    private int matcherGen = 0;
-    /** 已装进 matcher 的目标库版本；数量相同但内容变了也要重建 */
-    private long matcherStoreVersion = -1;
+    /** TraceAR Rust 引擎适配层；识别、位姿与渲染全部由它提供。 */
+    private TracearScanner tracearScanner;
     private CameraControl cameraControl;
     private Camera camera;
     private ImageCapture imageCapture;
@@ -215,7 +183,6 @@ public class MainActivity extends ComponentActivity {
     private ImageAnalysis analysisUseCase;
     private ScaleGestureDetector scaleDetector;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final QuadSmoother smoother = new QuadSmoother();
     /** 拍摄比例：照片 / 视频 / 动态照片统一按它裁 */
     private CaptureRatio captureRatio = CaptureRatio.R3_4;
     private FilterStore filterStore;
@@ -241,60 +208,25 @@ public class MainActivity extends ComponentActivity {
     private LinearLayout ratioRow;
     private final List<TextView> ratioChips = new ArrayList<>();
     private static final String K_RATIO = "capture_ratio";
-    private static final String K_PREDICT = "gyro_predict";
-    /** 追踪内核（跟踪/扫描分相、空闲降频、多目标匹配） */
-    private TrackerEngine engine;
-    /** 陀螺仪姿态预测：把位姿补到上屏时刻 */
-    private GyroPredictor gyro;
-    private double[] kUnrot;
-    private float[] predBase;
-    private long predTsNs;
-    private float predS = 1f, predDx, predDy;
-    private int predRawW, predRawH, predRot;
-    private boolean renderLoop = false;
-    private float[] lastPredQuad;
-    /** 陀螺仪预测开关（设置里切换，默认关） */
-    private volatile boolean gyroPredict = false;
     /**
-     * 预览末帧相对"当前时刻"的滞后估计。预测必须补到"用户眼前那一帧"，
-     * 补到 now 会多推一帧，就是之前"视频比手快"的超调来源。
+     * 6DoF 渲染期外推：分析帧的 pose + SE(3) 速度，渲染线程按上屏时刻投影。
+     * 旧的四边形平滑、陀螺仪补偿都不再参与。
      */
-    /** 预测补量，单位毫秒；设置里可选 0/20/40/60 */
-    private int predSpanMs = 40;
+    private final TracearPose renderPose = new TracearPose();
+    private boolean renderLoop = false;
+    /** 上一帧 pose 投影出来的四边形，防止偶发非凸帧把画面甩飞 */
+    private float[] lastPoseQuad;
     /**
      * 追踪框显示方式：0=已关闭，1=已开启，2=仅追踪框（不叠视频，调试用）。
      * 与设置页共用同一套取值（{@link SettingsActivity#K_BORDER_MODE}）。
      */
     private int borderMode = SettingsActivity.BORDER_OFF;
-    private static final String K_PRED_SPAN = "predict_span_ms";
     private static final String K_BORDER_VIDEO = "border_with_video";
-    /** 陀螺预测方向自检：预测位移与实际观测位移同向/反向的累计次数 */
-    private int dirSame;
-    private int dirOpposite;
-    /** 按主导轴分开统计：p=俯仰为主，y=偏航为主。分开才能分别判断两轴的符号 */
-    private int dirSameP, dirTotalP, dirSameY, dirTotalY;
-    /** 诊断：上一次预测把框中心推了多少（view px），以及本帧实际观测到的位移 */
-    private float predCx, predCy, obsDx, obsDy;
-    /** 本次预测相对其基准的位移（自检用，锚定后不受新基准影响） */
-    private float dirPredX, dirPredY;
-    /** 预测那一瞬间的角速度（rad/s），和 pd 同步记录 */
-    private final float[] predGyro = new float[3];
-    /** 上一帧观测到的框中心（自检用） */
-    private float lastObsCx, lastObsCy;
-    private boolean hasObsCenter;
-    /** 预测位移死区（px）：低于它说明基本静止，保持基准不抖 */
-    private static final float PRED_DEAD_PX = 1.6f;
-    /** 预测位移的一阶低通：每帧重算的陀螺噪声不该逐帧全量放出 */
-    private static final float PRED_SMOOTH = 0.55f;
-    private final float[] predDelta = new float[8];
-    private float[] predBaseRef;
     private final Choreographer.FrameCallback renderCallback = this::onRenderFrame;
     /** 分析线程待交付的最新一帧结果 */
-    private volatile FeatureMatcher.ScanResult pendingFrame;
+    private volatile TracearScanner.ScanResult pendingFrame;
     private final java.util.concurrent.atomic.AtomicBoolean applyScheduled =
             new java.util.concurrent.atomic.AtomicBoolean(false);
-
-    private volatile boolean opencvReady = false;
     private float fps = 0f;
     private long lastOkTs = 0;
     /** 上一次强制松开对焦区域的时间（扫描模式丢目标后要主动叫相机重新对焦） */
@@ -458,37 +390,25 @@ public class MainActivity extends ComponentActivity {
         refreshGuide();
 
         new Thread(() -> {
-            boolean initOk;
+            boolean nativeOk;
             try {
-                initOk = OpenCVLoader.initLocal();
-                if (!initOk) initOk = OpenCVLoader.initDebug();
+                nativeOk = TracearScanner.available();
             } catch (Throwable t) {
-                Log.e(TAG, "OpenCV init failed", t);
-                initOk = false;
+                Log.e(TAG, "TraceAR native load failed", t);
+                nativeOk = false;
             }
-            final boolean ok = initOk;
-            opencvReady = ok;
+            final boolean ok = nativeOk;
             main.post(() -> {
                 if (!ok) {
-                    statusText.setText("OpenCV 初始化失败");
-                    toast("OpenCV 初始化失败，无法运行");
+                    statusText.setText("TraceAR native 加载失败");
+                    toast("libtracear.so 未加载，无法运行识别");
                     return;
                 }
-                Diag.setSink((tag, msg) -> Log.d(tag, msg));
-                TrackParams tp = new TrackParams();
-                // 扫描是用户主动端着的动作，不做"长时间没命中就降频"：那会把分析流压到 10fps，
-                // 目标一进画面要等半秒才开始认。省电交给退出扫描模式。
-                tp.idleAfterMs = 0;
-                matcher = new FeatureMatcher(tp);
-                engine = new TrackerEngine(matcher.params(), matcher);
-                gyro = new GyroPredictor();
-                // 初始化是异步的：onResume 可能已经跑过，此时 gyro 还是 null，
-                // 之后就再没人 start()。创建时若仍在前台就立刻启动。
-                if (foreground) gyro.start(this);
+                tracearScanner = new TracearScanner(store);
                 restoreLibrary();
                 ensurePermissionThenCamera();
             });
-        }, "opencv-init").start();
+        }, "tracear-init").start();
     }
 
     @Override
@@ -497,7 +417,7 @@ public class MainActivity extends ComponentActivity {
         foreground = true;
         if (orientationListener != null) orientationListener.enable();
         // 设置页/照片库改动后索引可能过期。reload 里要等 fsync 落盘，
-        // 不能在主线程做（最多 3s）；放后台线程，完成后再重建 matcher。
+        // 不能在主线程做（最多 3s）；放后台线程，完成后再通知 TraceAR 重建。
         if (store != null) {
             new Thread(() -> {
                 store.reload();
@@ -509,18 +429,10 @@ public class MainActivity extends ComponentActivity {
         } else {
             refreshAfterStoreReload();
         }
-        if (gyro != null) gyro.start(this);
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         captureRatio = CaptureRatio.fromName(sp.getString(K_RATIO, null), CaptureRatio.R3_4);
-        // 双击开关的状态跨启动保留，省得每次重进都要重新拨
-        predSpanMs = sp.getInt(K_PRED_SPAN, 40);
         borderMode = readBorderMode(sp);
         applyBorderOnly();          // 从设置页切到「仅追踪框」：立刻停掉正在播的视频
-        boolean predPref = sp.getBoolean(K_PREDICT, true);   // 默认开：扫视时框跟手
-        if (predPref != gyroPredict) {
-            gyroPredict = predPref;
-            if (gyroPredict) startRenderLoop();
-        }
         if (filterStore == null) {
             try {
                 filterStore = new FilterStore(this);
@@ -530,12 +442,11 @@ public class MainActivity extends ComponentActivity {
             }
         }
         currentFilter = filterStore.byId(sp.getString(K_FILTER, FilterStore.ID_NONE));
-        if (proBtn != null) applyProModeUi();
         captureMotion = sp.getBoolean(SettingsActivity.K_HEIF, false);
         // 设置里关掉动态照片：正在跑的预录要立刻停，别白白录着占资源
         if (!captureMotion) stopRingDiscard();
         else main.postDelayed(this::startRingRecord, 600);
-        // 设置按钮保持白色，不随登录态变蓝（用户要求）；matcher 刷新由 reload 回调统一做。
+        // 设置按钮保持白色，不随登录态变蓝（用户要求）；目标库变化由 reload 回调统一处理。
         refreshGuide();
         if (ratioRow != null) buildRatioChips();
         buildFilterChips();
@@ -543,22 +454,13 @@ public class MainActivity extends ComponentActivity {
         applyFilterMode();
     }
 
-    /** store.reload() 完成后的主线程收尾：按新库大小重建 matcher / 刷新空态。 */
+    /** store.reload() 完成后的主线程收尾：让 TraceAR 在扫描模式下按新库版本重建。 */
     private void refreshAfterStoreReload() {
         if (store == null) return;
         Trace.log("Main", "onResume targets=" + store.size());
-        // 预热期间 count 必然小于库大小，不能再起一轮（新线程会 clearTargets 把进度清零）。
-        // 只比数量不够：删一张再传一张（数量不变）时索引已变，matcher 会命中错目标。
-        long version = store.version();
-        boolean countChanged = matcher != null && matcher.targetCount() != store.size();
-        boolean contentChanged = matcher != null && store.size() > 0
-                && matcherStoreVersion != version;
-        if (matcher != null && !matcherLoading && (countChanged || contentChanged)) {
-            rebuildMatcher();
-        } else {
-            if (matcher != null && !matcherLoading) matcherStoreVersion = version;
-            refreshLibraryState();
-        }
+        if (currentIdx >= store.size()) currentIdx = -1;
+        if (scanMode && tracearScanner != null) tracearScanner.ensureBuilt();
+        refreshLibraryState();
         refreshGuide();
     }
 
@@ -573,18 +475,18 @@ public class MainActivity extends ComponentActivity {
         // 必须在这里显式停掉，否则只有声音没有画面
         foreground = false;
         if (orientationListener != null) orientationListener.disable();
-        if (gyro != null) gyro.stop();
         stopRenderLoop();
         Trace.log("Main", "onPause stop video");
         if (videoOverlay != null && (videoIdx != -1 || videoOverlay.isPlaying())) {
             stopVideo();
         }
         // 回到前台重新走一次识别，避免沿用旧位姿直接续播
-        if (analyzer != null) analyzer.setPreferred(-1);
         currentIdx = -1;
         missFrames = 0;
+        tracking = false;
+        if (overlayView != null) overlayView.clear();
+        if (videoGlView != null) videoGlView.clearQuad();
         setStoredCurrent("");
-        if (smoother != null) smoother.reset();
     }
 
     // ======================= UI =======================
@@ -717,7 +619,7 @@ public class MainActivity extends ComponentActivity {
                     @Override
                     public boolean onScale(ScaleGestureDetector d) {
                         if (cameraControl == null) return false;
-                        zoomRatio = Math.max(1f, Math.min(maxZoom, zoomRatio * d.getScaleFactor()));
+                        zoomRatio = Math.max(minZoom, Math.min(maxZoom, zoomRatio * d.getScaleFactor()));
                         try {
                             cameraControl.setZoomRatio(zoomRatio);
                         } catch (Throwable ignore) {
@@ -735,10 +637,6 @@ public class MainActivity extends ComponentActivity {
                 setExpanded(null);
             }
             if (e.getAction() == MotionEvent.ACTION_UP && cameraControl != null) {
-                if (proMode) {
-                    if (focusArc != null) focusArc.resetToAuto();
-                    proCamera.setFocus(null);
-                }
                 try {
                     cameraControl.startFocusAndMetering(new FocusMeteringAction.Builder(
                             previewView.getMeteringPointFactory().createPoint(e.getX(), e.getY()),
@@ -801,38 +699,7 @@ public class MainActivity extends ComponentActivity {
         zLp.bottomMargin = dpH(12);
         previewBox.addView(zoomBadge, zLp);
 
-        // 专业模式：取景框右侧竖排参数，贴着画面右边自上而下，字体统一顺时针转 90°
-        proColumn = new LinearLayout(this);
-        proColumn.setOrientation(LinearLayout.VERTICAL);
-        proColumn.setGravity(Gravity.CENTER_HORIZONTAL);
-        proColumn.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pcolLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pcolLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        pcolLp.rightMargin = dpH(10);
-        previewBox.addView(proColumn, pcolLp);
         previewBox.setClipChildren(false);
-
-        // 滑杆沿着「横持视角的下方」摆：屏幕上是参数列左侧的一条竖条
-        proBar = new LinearLayout(this);
-        proBar.setOrientation(LinearLayout.VERTICAL);
-        proBar.setGravity(Gravity.CENTER_HORIZONTAL);
-        proBar.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pbarLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pbarLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        pbarLp.rightMargin = dpH(48);
-        previewBox.addView(proBar, pbarLp);
-
-        proBar2 = new LinearLayout(this);
-        proBar2.setOrientation(LinearLayout.VERTICAL);
-        proBar2.setGravity(Gravity.CENTER_HORIZONTAL);
-        proBar2.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pbar2Lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pbar2Lp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        pbar2Lp.rightMargin = dpH(88);
-        previewBox.addView(proBar2, pbar2Lp);
 
         // 调试面板（浮在取景框顶部）
         metricRow = new LinearLayout(this);
@@ -918,21 +785,6 @@ public class MainActivity extends ComponentActivity {
         collapsedBar.addView(filterBtn, clp1);
         collapsedBar.addView(ratioBtn, new LinearLayout.LayoutParams(clp1));
         collapsedBar.addView(zoomBtn, new LinearLayout.LayoutParams(clp1));
-        // 专业模式开关：紧挨在放大倍率右边，折叠态也常驻可见
-        proBtn = new TextView(this);
-        proBtn.setText("专业");
-        proBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        proBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        proBtn.setGravity(Gravity.CENTER);
-        proBtn.setSingleLine(true);
-        proBtn.setPadding(dpH(12), 0, dpH(12), 0);
-        proBtn.setOnClickListener(v -> setProMode(!proMode));
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dpH(32));
-        plp.leftMargin = dpH(4);
-        plp.rightMargin = dpH(10);
-        collapsedBar.addView(proBtn, plp);
-        styleProButton();
         LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cblp.topMargin = dpH(12);
@@ -949,11 +801,6 @@ public class MainActivity extends ComponentActivity {
                 applyInsetsToCurrentLayout();
             }
         });
-
-        // 焦距环要占掉快门上方一圈，这里留出空档，免得压住上面那排按钮
-        View ringGap = new View(this);
-        console.addView(ringGap, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dpH(36)));
 
         // 主操作行
         mainRowUi = new FrameLayout(this);
@@ -1018,23 +865,6 @@ public class MainActivity extends ComponentActivity {
         cLp.gravity = Gravity.BOTTOM;
         root.addView(consoleUi, cLp);
 
-        // 焦距环叠在根布局上，按快门的实际圆心定位：不参与排版，切模式时别的东西不会挪
-        focusArc = new FocusArcView(this);
-        focusArc.setVisibility(View.GONE);
-        focusArc.setListener((p, auto) -> {
-            if (!proMode) return;
-            if (auto) {
-                proCamera.setFocus(null);
-            } else if (proCamera.manualFocusSupported()) {
-                proCamera.setFocus(proCamera.maxFocusDiopters * (1f - p));
-            }
-        });
-        FrameLayout.LayoutParams faLp = new FrameLayout.LayoutParams(dpRing(), dpRing());
-        faLp.gravity = Gravity.TOP | Gravity.START;
-        root.addView(focusArc, faLp);
-        consoleUi.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
-                positionFocusArc());
-
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars());
             insetTop = bars.top;
@@ -1077,7 +907,6 @@ public class MainActivity extends ComponentActivity {
                 if (land != deviceLandscape) {
                     deviceLandscape = land;
                     updatePreviewBox();
-                    if (proMode) buildProColumn();
                 }
             }
         };
@@ -1171,7 +1000,6 @@ public class MainActivity extends ComponentActivity {
             }
         }
         consoleUi.setPadding(0, 0, 0, insetBottom + dpH(10));
-        if (focusArc != null) focusArc.post(this::positionFocusArc);
     }
 
     private LinearLayout.LayoutParams toolLp(int leftMargin) {
@@ -1242,8 +1070,7 @@ public class MainActivity extends ComponentActivity {
         if (filterBtn == null) return;
         filterBtn.setText("滤镜 · " + (currentFilter == null ? "原图" : currentFilter.name));
         ratioBtn.setText(captureRatio.label);
-        zoomBtn.setText(Math.abs(zoomRatio - Math.round(zoomRatio)) < 0.05f
-                ? ((int) Math.round(zoomRatio)) + "×" : String.format("%.1f×", zoomRatio));
+        zoomBtn.setText(formatZoomLabel(zoomRatio));
         styleConsoleChip(filterBtn, "filter".equals(expandedSection));
         styleConsoleChip(ratioBtn, "ratio".equals(expandedSection));
         styleConsoleChip(zoomBtn, "zoom".equals(expandedSection));
@@ -1259,9 +1086,9 @@ public class MainActivity extends ComponentActivity {
         chip.setTextColor(on ? Color.parseColor("#0A0B0D") : Color.parseColor("#E6FFFFFF"));
     }
 
-    /** 取景框要不要走滤镜覆盖层：有滤镜或手动白平衡都算 */
+    /** 取景框要不要走滤镜覆盖层 */
     private boolean colorActive() {
-        return filterActive() || wbManual();
+        return filterActive();
     }
 
     private boolean filterActive() {
@@ -1489,11 +1316,27 @@ public class MainActivity extends ComponentActivity {
     private void buildZoomChips() {
         zoomRow.removeAllViews();
         zoomChips.clear();
+
+        // 变焦档位固定用倍率：1× / 2× / 5×（设备不支持某档时自动跳过）。
+        java.util.List<Float> ratios = new java.util.ArrayList<>();
+        java.util.List<String> labels = new java.util.ArrayList<>();
         float[] steps = new float[]{1f, 2f, 5f};
-        for (final float step : steps) {
-            if (step > maxZoom + 0.01f) continue;
+        for (float step : steps) {
+            if (step < minZoom - 0.01f || step > maxZoom + 0.01f) continue;
+            ratios.add(step);
+            labels.add(formatZoomLabel(step));
+        }
+        if (ratios.isEmpty()) {
+            float step = Math.max(minZoom, Math.min(maxZoom, 1f));
+            ratios.add(step);
+            labels.add(formatZoomLabel(step));
+        }
+
+        for (int i = 0; i < ratios.size(); i++) {
+            final float step = ratios.get(i);
+            final String label = labels.get(i);
             TextView chip = new TextView(this);
-            chip.setText(step == Math.round(step) ? ((int) step) + "×" : step + "×");
+            chip.setText(label);
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             chip.setGravity(Gravity.CENTER);
@@ -1503,7 +1346,7 @@ public class MainActivity extends ComponentActivity {
             lp.leftMargin = dpH(4);
             lp.rightMargin = dpH(4);
             chip.setOnClickListener(v -> {
-                zoomRatio = Math.max(1f, Math.min(maxZoom, step));
+                zoomRatio = Math.max(minZoom, Math.min(maxZoom, step));
                 if (cameraControl != null) {
                     try {
                         cameraControl.setZoomRatio(zoomRatio);
@@ -1521,453 +1364,13 @@ public class MainActivity extends ComponentActivity {
         refreshCollapsedBar();
     }
 
-    // ======================= 专业模式 =======================
-
-    /** 焦距环视图边长：内半径 65dp + 刻度 + 余量 */
-    private int dpRing() {
-        return dpH(200);
-    }
-
-    /** 把焦距环摆到快门圆心上；环不参与排版，切模式时其它控件不会挪 */
-    private void positionFocusArc() {
-        if (focusArc == null || shutter == null) return;
-        View parent = (View) focusArc.getParent();
-        if (parent == null) return;
-        int[] sLoc = new int[2];
-        int[] rLoc = new int[2];
-        try {
-            shutter.getLocationInWindow(sLoc);
-            parent.getLocationInWindow(rLoc);
-        } catch (Throwable t) {
-            return;
+    private String formatZoomLabel(float ratio) {
+        if (Math.abs(ratio - Math.round(ratio)) < 0.05f) {
+            return ((int) Math.round(ratio)) + "×";
         }
-        float cx = sLoc[0] - rLoc[0] + shutter.getWidth() / 2f;
-        float cy = sLoc[1] - rLoc[1] + shutter.getHeight() / 2f;
-        int size = dpRing();
-        ViewGroup.LayoutParams lp = focusArc.getLayoutParams();
-        if (!(lp instanceof FrameLayout.LayoutParams)) return;
-        FrameLayout.LayoutParams f = (FrameLayout.LayoutParams) lp;
-        int left = Math.round(cx - size / 2f);
-        int top = Math.round(cy - size / 2f);
-        if (f.leftMargin == left && f.topMargin == top && f.width == size) return;
-        f.width = size;
-        f.height = size;
-        f.leftMargin = left;
-        f.topMargin = top;
-        focusArc.setLayoutParams(f);
+        return String.format(java.util.Locale.US, "%.1f×", ratio);
     }
 
-    private void styleProButton() {
-        if (proBtn == null) return;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dpH(14));
-        bg.setColor(proMode ? PRO_BLUE : Color.parseColor("#22FFFFFF"));
-        if (!proMode) bg.setStroke(Math.max(1, dpH(1)), Color.parseColor("#33FFFFFF"));
-        proBtn.setBackground(bg);
-        proBtn.setTextColor(proMode ? Color.WHITE : Color.parseColor("#CCFFFFFF"));
-    }
-
-    private TextView makeProChip(String text, Runnable click) {
-        TextView chip = new TextView(this);
-        chip.setText(text);
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-        chip.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        chip.setGravity(Gravity.CENTER);
-        chip.setSingleLine(true);
-        chip.setPadding(dpH(6), 0, dpH(6), 0);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(dpH(13));
-        bg.setColor(Color.parseColor("#22FFFFFF"));
-        bg.setStroke(Math.max(1, dpH(1)), Color.parseColor("#33FFFFFF"));
-        chip.setBackground(bg);
-        chip.setTextColor(Color.parseColor("#E6FFFFFF"));
-        chip.setOnClickListener(v -> click.run());
-        return chip;
-    }
-
-    /** 右侧竖排参数：四颗竖胶囊常驻，点开在下方拉出该参数的无级滑杆 */
-    private void buildProColumn() {
-        if (proColumn == null) return;
-        proColumn.removeAllViews();
-        proColumn.addView(proSlot(wbLabel(), "wb", () -> expandPro("wb")));
-        proColumn.addView(proSlot("ISO " + (proIso == null ? "自动" : String.valueOf(proIso)),
-                "iso", () -> expandPro("iso")));
-        proColumn.addView(proSlot("S " + (proShutterNs == null ? "自动"
-                : shutterLabel(proShutterNs)), "shutter", () -> expandPro("shutter")));
-        proColumn.addView(proSlot(String.format(java.util.Locale.US, "EV %+.1f", proEv),
-                "ev", () -> expandPro("ev")));
-    }
-
-    /** 一颗竖排参数：槽位固定，胶囊顺时针转 90°，整列自上而下 */
-    private FrameLayout proSlot(String text, String key, Runnable click) {
-        FrameLayout slot = new FrameLayout(this);
-        TextView chip = makeProChip(text, click);
-        if (key.equals(proExpanded)) {
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.RECTANGLE);
-            bg.setCornerRadius(dpH(13));
-            bg.setColor(Color.parseColor("#E6FFFFFF"));
-            chip.setBackground(bg);
-            chip.setTextColor(Color.parseColor("#0A0B0D"));
-        }
-        chip.setRotation(90f);
-        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(dpH(74), dpH(24));
-        clp.gravity = Gravity.CENTER;
-        slot.addView(chip, clp);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dpH(30), dpH(78));
-        slp.bottomMargin = dpH(4);
-        slot.setLayoutParams(slp);
-        return slot;
-    }
-
-    private void expandPro(String which) {
-        proExpanded = which.equals(proExpanded) ? null : which;
-        buildProColumn();
-        if (proExpanded == null) {
-            if (proBar != null) proBar.setVisibility(View.GONE);
-            if (proBar2 != null) proBar2.setVisibility(View.GONE);
-        } else {
-            buildProBar(proExpanded);
-        }
-    }
-
-    /** 展开后的无级滑杆：横持时看到的是参数下方的一条横条，屏幕坐标里是竖的 */
-    private void buildProBar(String which) {
-        if (proBar == null || proBar2 == null) return;
-        proBar.removeAllViews();
-        proBar2.removeAllViews();
-        proBar2.setVisibility(View.GONE);
-
-        if ("wb".equals(which)) {
-            final TextView[] tempVal = new TextView[1];
-            addRotSeek(proBar, tempProgress(), p -> {
-                proWbKelvin = 2800 + Math.round(p * 52f);
-                applyFilterMode();
-                if (tempVal[0] != null) tempVal[0].setText(proWbKelvin + "K");
-            });
-            tempVal[0] = addRotValue(proBar,
-                    proWbKelvin == null ? "自动" : proWbKelvin + "K");
-
-            final TextView[] tintVal = new TextView[1];
-            addRotSeek(proBar2, tintProgress(), p -> {
-                proTint = Math.round((p - 50) * 1.2f);
-                if (proWbKelvin == null) proWbKelvin = 5500;
-                applyFilterMode();
-                if (tintVal[0] != null) tintVal[0].setText(tintText());
-            });
-            addRotAuto(proBar, () -> applyAuto("wb"));
-            tintVal[0] = addRotValue(proBar2, tintText());
-            // 红绿条不放自动，但用等高空位补齐，两根条的滑杆才会对齐
-            proBar2.addView(new View(this), new LinearLayout.LayoutParams(dpH(34), dpH(44)));
-            proBar2.setVisibility(View.VISIBLE);
-        } else {
-            final TextView[] val = new TextView[1];
-            addRotSeek(proBar, proProgressOf(which), p -> {
-                applyProgress(which, p, false);
-                if (val[0] != null) val[0].setText(proValueText(which, p));
-            });
-            val[0] = addRotValue(proBar, proValueText(which, proProgressOf(which)));
-            addRotAuto(proBar, () -> applyAuto(which));
-        }
-        proBar.setVisibility(View.VISIBLE);
-    }
-
-    private String wbLabel() {
-        if (proWbKelvin == null) return "WB 自动";
-        return proTint == 0 ? "WB " + proWbKelvin + "K"
-                : "WB " + proWbKelvin + "K" + (proTint > 0 ? "+" : "") + proTint;
-    }
-
-    private String tintText() {
-        return (proTint > 0 ? "+" : "") + proTint;
-    }
-
-    private int tempProgress() {
-        int k = proWbKelvin == null ? 5500 : proWbKelvin;
-        return Math.max(0, Math.min(100, Math.round((k - 2800) * 100f / 5200f)));
-    }
-
-    private int tintProgress() {
-        return Math.max(0, Math.min(100, Math.round(proTint / 1.2f + 50)));
-    }
-
-    /** 一根顺时针转 90° 的滑杆：屏幕上是竖的，横持看就是横向 */
-    private void addRotSeek(LinearLayout bar, int progress,
-                            java.util.function.IntConsumer onProgress) {
-        addRotSeek(bar, 100, progress, onProgress);
-    }
-
-    private void addRotSeek(LinearLayout bar, int max, int progress,
-                            java.util.function.IntConsumer onProgress) {
-        android.widget.SeekBar seek = new android.widget.SeekBar(this);
-        seek.setMax(Math.max(1, max));
-        seek.setProgress(Math.max(0, Math.min(max, progress)));
-        seek.setRotation(90f);
-        FrameLayout slot = new FrameLayout(this);
-        FrameLayout.LayoutParams skp = new FrameLayout.LayoutParams(dpH(180), dpH(34));
-        skp.gravity = Gravity.CENTER;
-        slot.addView(seek, skp);
-        bar.addView(slot, new LinearLayout.LayoutParams(dpH(40), dpH(184)));
-        seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser) {
-                if (!fromUser) return;
-                onProgress.accept(p);
-            }
-
-            @Override
-            public void onStartTrackingTouch(android.widget.SeekBar sb) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(android.widget.SeekBar sb) {
-                onProgress.accept(sb.getProgress());
-                buildProColumn();
-            }
-        });
-    }
-
-    private TextView addRotValue(LinearLayout bar, String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        tv.setTextColor(Color.parseColor("#E6FFFFFF"));
-        tv.setGravity(Gravity.CENTER);
-        tv.setSingleLine(true);
-        tv.setRotation(90f);
-        FrameLayout slot = new FrameLayout(this);
-        FrameLayout.LayoutParams vlp = new FrameLayout.LayoutParams(dpH(60), dpH(24));
-        vlp.gravity = Gravity.CENTER;
-        slot.addView(tv, vlp);
-        bar.addView(slot, new LinearLayout.LayoutParams(dpH(30), dpH(64)));
-        return tv;
-    }
-
-    private void addRotAuto(LinearLayout bar, Runnable action) {
-        TextView chip = makeProChip("自动", action);
-        chip.setRotation(90f);
-        FrameLayout slot = new FrameLayout(this);
-        FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(dpH(40), dpH(22));
-        alp.gravity = Gravity.CENTER;
-        slot.addView(chip, alp);
-        bar.addView(slot, new LinearLayout.LayoutParams(dpH(34), dpH(44)));
-    }
-
-    private int proProgressOf(String which) {
-        switch (which) {
-            case "wb": {
-                int k = proWbKelvin == null ? 5500 : proWbKelvin;
-                return Math.max(0, Math.min(100, Math.round((k - 2800) * 100f / 5200f)));
-            }
-            case "iso": {
-                int lo = Math.max(50, proCamera.isoRange.getLower());
-                int hi = Math.min(6400, proCamera.isoRange.getUpper());
-                int iso = proIso == null ? Math.max(lo, Math.min(hi, 400)) : proIso;
-                return progressLog(iso, lo, hi);
-            }
-            case "shutter": {
-                long lo = Math.max(300_000L, proCamera.shutterRange.getLower());
-                long hi = Math.min(1_000_000_000L, proCamera.shutterRange.getUpper());
-                long ns = proShutterNs == null ? 8_000_000L : proShutterNs;
-                // 方向对调：0 = 最慢（1s），100 = 最快
-                return 100 - progressLog(ns, lo, hi);
-            }
-            default:
-                return Math.max(0, Math.min(100, Math.round((proEv + 2f) * 100f / 4f)));
-        }
-    }
-
-    private static int progressLog(double v, double lo, double hi) {
-        if (lo <= 0 || hi <= lo) return 50;
-        double t = Math.log(v / lo) / Math.log(hi / lo);
-        return Math.max(0, Math.min(100, (int) Math.round(t * 100)));
-    }
-
-    private String proValueText(String which, int p) {
-        switch (which) {
-            case "wb":
-                return (2800 + Math.round(p * 52f)) + "K";
-            case "iso": {
-                int lo = Math.max(50, proCamera.isoRange.getLower());
-                int hi = Math.min(6400, proCamera.isoRange.getUpper());
-                return "ISO " + Math.round(Math.exp(Math.log(lo) + (Math.log(hi) - Math.log(lo)) * p / 100.0));
-            }
-            case "shutter": {
-                long lo = Math.max(300_000L, proCamera.shutterRange.getLower());
-                long hi = Math.min(1_000_000_000L, proCamera.shutterRange.getUpper());
-                double t = (100 - p) / 100.0;
-                long ns = (long) Math.exp(Math.log(lo) + (Math.log(hi) - Math.log(lo)) * t);
-                return shutterLabel(ns);
-            }
-            default:
-                return String.format(java.util.Locale.US, "%+.1f", -2f + p * 4f / 100f);
-        }
-    }
-
-    private long lastProApplyMs;
-
-    /** 实时下发：拖动过程中每 50ms 至少推一次，松手时强制推一次 */
-    private void applyProgress(String which, int p, boolean force) {
-        long now = SystemClock.uptimeMillis();
-        if (!force && now - lastProApplyMs < 50) return;
-        lastProApplyMs = now;
-        switch (which) {
-            case "wb": {
-                int k = 2800 + Math.round(p * 52f);
-                proWbKelvin = k;
-                proCamera.setWhiteBalance(k, proTint);
-                break;
-            }
-            case "iso": {
-                int lo = Math.max(50, proCamera.isoRange.getLower());
-                int hi = Math.min(6400, proCamera.isoRange.getUpper());
-                int iso = (int) Math.round(Math.exp(Math.log(lo)
-                        + (Math.log(hi) - Math.log(lo)) * p / 100.0));
-                proIso = iso;
-                proCamera.setIso(iso);
-                break;
-            }
-            case "shutter": {
-                long lo = Math.max(300_000L, proCamera.shutterRange.getLower());
-                long hi = Math.min(1_000_000_000L, proCamera.shutterRange.getUpper());
-                double t = (100 - p) / 100.0;
-                long ns = (long) Math.exp(Math.log(lo) + (Math.log(hi) - Math.log(lo)) * t);
-                proShutterNs = ns;
-                proCamera.setShutter(ns);
-                break;
-            }
-            default: {
-                float ev = -2f + p * 4f / 100f;
-                proEv = ev;
-                applyEv(ev);
-                break;
-            }
-        }
-    }
-
-    private void applyAuto(String which) {
-        switch (which) {
-            case "wb":
-                proWbKelvin = null;
-                proTint = 0;
-                applyFilterMode();
-                break;
-            case "iso":
-                proIso = null;
-                proCamera.setIso(null);
-                break;
-            case "shutter":
-                proShutterNs = null;
-                proCamera.setShutter(null);
-                break;
-            default:
-                proEv = 0f;
-                applyEv(0f);
-                break;
-        }
-        buildProColumn();
-        if (proExpanded != null) buildProBar(proExpanded);
-    }
-
-    private void setProMode(boolean on) {
-        if (on && scanMode) {
-            toast("扫描模式下不能进专业模式");
-            return;
-        }
-        if (on && !proCamera.ready()) {
-            toast("相机还没就绪，稍后再试");
-            return;
-        }
-        proMode = on;
-        if (on) setExpanded(null);
-        applyProModeUi();
-        if (on) {
-            reapplyPro();
-        } else {
-            proCamera.reset();
-            proEv = 0f;
-            proWbKelvin = null;
-            proTint = 0;
-            applyEv(0f);
-            applyFilterMode();
-            if (focusArc != null) focusArc.resetToAuto();
-            buildProColumn();
-        }
-    }
-
-    /** 只切界面：焦距环/参数列只在专业模式出现，其余控制台元素让位 */
-    private void applyProModeUi() {
-        styleProButton();
-        if (focusArc != null) {
-            focusArc.setVisibility(proMode ? View.VISIBLE : View.GONE);
-            if (proMode) {
-                focusArc.resetToAuto();
-                focusArc.post(this::positionFocusArc);
-            }
-        }
-        if (proColumn != null) {
-            proColumn.setVisibility(proMode ? View.VISIBLE : View.GONE);
-            if (proMode) {
-                buildProColumn();
-            } else {
-                proExpanded = null;
-                if (proBar != null) proBar.setVisibility(View.GONE);
-                if (proBar2 != null) proBar2.setVisibility(View.GONE);
-            }
-        }
-        if (filterScroll != null) {
-            filterScroll.setVisibility(proMode || !"filter".equals(expandedSection)
-                    ? View.GONE : View.VISIBLE);
-        }
-        if (ratioRow != null) {
-            ratioRow.setVisibility(proMode || !"ratio".equals(expandedSection)
-                    ? View.GONE : View.VISIBLE);
-        }
-        // 专业模式把快门行加高，焦距环才能完整包住快门并接收触摸
-        if (mainRowUi != null
-                && mainRowUi.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-            LinearLayout.LayoutParams lp =
-                    (LinearLayout.LayoutParams) mainRowUi.getLayoutParams();
-            int h = dpH(92);
-            if (lp.height != h) {
-                lp.height = h;
-                mainRowUi.setLayoutParams(lp);
-            }
-        }
-    }
-
-    /** 相机重绑后把手动参数重新下发一遍（重复请求参数会随会话重建丢失） */
-    private void reapplyPro() {
-        proCamera.setFocus(null);
-        if (focusArc != null) focusArc.resetToAuto();
-        proCamera.setIso(proIso);
-        proCamera.setShutter(proShutterNs);
-        applyEv(proEv);
-        applyFilterMode();
-    }
-
-    private static String shutterLabel(long ns) {
-        if (ns >= 1_000_000_000L) return Math.round(ns / 1_000_000_000f) + "s";
-        long d = Math.max(1, Math.round(1_000_000_000.0 / ns));
-        return "1/" + d;
-    }
-
-    private void applyEv(float ev) {
-        if (camera == null || cameraControl == null) return;
-        try {
-            androidx.camera.core.ExposureState st = camera.getCameraInfo().getExposureState();
-            android.util.Range<Integer> range = st.getExposureCompensationRange();
-            float step = st.getExposureCompensationStep().floatValue();
-            if (step <= 0f) return;
-            int idx = Math.round(ev / step);
-            idx = Math.max(range.getLower(), Math.min(range.getUpper(), idx));
-            cameraControl.setExposureCompensationIndex(idx);
-        } catch (Throwable t) {
-            Log.w(TAG, "set ev failed", t);
-        }
-    }
 
     private void refreshChips() {
         for (TextView chip : zoomChips) {
@@ -1983,7 +1386,8 @@ public class MainActivity extends ComponentActivity {
 
     private float parseChip(String s) {
         try {
-            return Float.parseFloat(s.replace("×", "").trim());
+            String t = s.trim().replace("×", "").trim();
+            return Float.parseFloat(t);
         } catch (Throwable t) {
             return 1f;
         }
@@ -2031,11 +1435,11 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void showZoomBadge() {
-        zoomBadge.setText(String.format(Locale.US, "%.1f×", zoomRatio));
+        zoomBadge.setText(formatZoomLabel(zoomRatio));
         zoomBadge.setVisibility(View.VISIBLE);
         main.removeCallbacks(hideZoom);
         stopRenderLoop();
-        // 缩放只是暂停预测循环，不能停传感器；gyro.start 只在 onResume 调，停了就再也回不来。
+        // 缩放只影响渲染刷新节奏，不涉及传感器/引擎生命周期。
         main.postDelayed(hideZoom, ZOOM_BADGE_MS);
     }
 
@@ -2098,11 +1502,11 @@ public class MainActivity extends ComponentActivity {
      */
     private void onModeChanged() {
         Trace.log("Mode", "scan=" + (scanMode ? 1 : 0));
-        if (scanMode && proMode) setProMode(false);
         // 扫描模式不需要动态照片，预录停掉，别占着编码器
         if (scanMode) stopRingDiscard();
         if (overlayView != null) overlayView.clear();
-        smoother.reset();
+        renderPose.reset();
+        lastPoseQuad = null;
         tracking = false;
         stopRenderLoop();
         stopVideo();
@@ -2146,23 +1550,28 @@ public class MainActivity extends ComponentActivity {
         viewfinder.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
-    /** 顶栏状态文字：库空 / 扫描中 / 已认出某个目标 */
+    /** 顶栏状态文字：库空 / 目标编译中 / 扫描中 / 已认出某个目标 */
     private void refreshLibraryState() {
         if (paused || statusText == null) return;
         if (!scanMode) {
             refreshScanChip();          // 拍照模式不扫描，按钮固定显示「扫描模式」
             return;
         }
-        if (matcherLoading) {
-            statusText.setText("目标加载 " + matcherLoadDone + "/" + matcherLoadTotal);
+        if (tracearScanner != null && tracearScanner.isBuilding()) {
+            statusText.setText("目标加载 " + tracearScanner.buildDone()
+                    + "/" + tracearScanner.buildTotal());
             statusText.setTextColor(Color.parseColor("#FBBF24"));
             return;
         }
-        int n = matcher == null ? 0 : matcher.targetCount();
-        if (n == 0) {
+        int storeN = store == null ? 0 : store.size();
+        int n = tracearScanner == null ? 0 : tracearScanner.markerCount();
+        if (storeN == 0) {
             statusText.setText("目标库为空 · 请先上传或同步作品");
             statusText.setTextColor(Color.parseColor("#99FFFFFF"));
-        } else if (currentIdx >= 0 && currentIdx < store.size()) {
+        } else if (n == 0) {
+            statusText.setText("目标准备中 · 请稍候");
+            statusText.setTextColor(Color.parseColor("#FBBF24"));
+        } else if (currentIdx >= 0 && currentIdx < storeN) {
             statusText.setText("自动识别 · " + store.name(currentIdx));
             statusText.setTextColor(UiKit.OK);
         } else {
@@ -2171,161 +1580,17 @@ public class MainActivity extends ComponentActivity {
         }
     }
 
-    /**
-     * 把整库图片装进匹配器（目标索引 = store 下标），全自动识别的前提。
-     *
-     * <p>111 张目标的瓶颈是每张两遍 ORB（8 层 + 12 层深金字塔），不是解码。所以这里：
-     * ① 只允许一个重建在跑（重复发起会 clearTargets 把进度清零）；
-     * ② 多个 Builder 各自带 ORB 并行提特征，只在 addBuilt 这一步入库锁；
-     * ③ 先装「当前选中 / 最近命中」，最常用的目标开机就能用；
-     * ④ 状态栏显示真实进度，不再看起来像卡死。</p>
-     */
-    private void rebuildMatcher() {
-        if (matcher == null) {
-            toast("还在初始化，请稍候");
-            return;
-        }
-        if (matcherLoading) return;
-        final int n = store.size();
-        final long storeVersion = store.version();
-        final int[] order = buildLoadOrder(n);
-        final int gen = ++matcherGen;
-        matcherLoading = true;
-        matcherLoadDone = 0;
-        matcherLoadTotal = n;
-        Trace.log("Matcher", "重建开始 n=" + n);
-        final FeatureMatcher fm = matcher;
-        final String cacheKey = TargetCache.key(fm.params());
-        final List<String> bad = Collections.synchronizedList(new ArrayList<>());
-        final AtomicInteger done = new AtomicInteger();
-        final AtomicInteger cached = new AtomicInteger();
-        final AtomicInteger next = new AtomicInteger();
-        final int workers = Math.max(1, Math.min(3, Runtime.getRuntime().availableProcessors() / 2));
-        final CountDownLatch latch = new CountDownLatch(workers);
-        new Thread(() -> {
-            fm.clearTargets();
-            for (int w = 0; w < workers; w++) {
-                final String tname = "target-build-" + w;
-                new Thread(() -> {
-                    FeatureMatcher.Builder b = fm.newBuilder();
-                    try {
-                        while (gen == matcherGen && storeVersion == store.version()) {
-                            int pos = next.getAndIncrement();
-                            if (pos >= n) break;
-                            int idx = order[pos];
-                            String name = store.name(idx);
-                            File src = store.fileFor(idx);
-                            File cache = src == null ? null : store.orbCacheFile(src.getName());
-                            FeatureMatcher.Target t = TargetCache.load(cache, src, cacheKey);
-                            if (t != null) cached.incrementAndGet();
-                            if (t == null) {
-                                Bitmap bmp = store.loadForMatcher(idx);
-                                if (bmp == null) {
-                                    bad.add(name + "（图片读不出来）");
-                                } else {
-                                    org.opencv.core.Mat m = Mats.gray(bmp, 960);
-                                    bmp.recycle();
-                                    if (m == null) {
-                                        bad.add(name + "（解码失败）");
-                                    } else {
-                                        t = b.build(m);
-                                        m.release();
-                                        if (t != null && cache != null) {
-                                            TargetCache.save(cache, src, cacheKey, t);
-                                        }
-                                    }
-                                }
-                            }
-                            if (t == null) bad.add(name);
-                            else fm.addBuilt(t, name, idx);
-                            final int d = done.incrementAndGet();
-                            main.post(() -> {
-                                if (gen == matcherGen) matcherLoadDone = d;
-                            });
-                        }
-                    } finally {
-                        b.release();
-                        latch.countDown();
-                    }
-                }, tname).start();
-            }
-            try {
-                latch.await();
-            } catch (InterruptedException ignore) {
-            }
-            if (gen != matcherGen) return;
-            // 目标都进了匹配器，再把"最近命中"顺序回填：进程重启后第一帧就能优先比对这些
-            fm.setRecent(store.recentIndices());
-            store.pruneOrbCache();
-            final int ready = fm.targetCount();
-            final int hitCache = cached.get();
-            main.post(() -> {
-                if (gen != matcherGen || isFinishing() || isDestroyed()) return;
-                matcherLoading = false;
-                matcherLoadTotal = 0;
-                boolean stale = store.version() != storeVersion;
-                if (!stale) matcherStoreVersion = storeVersion;
-                if (currentIdx >= store.size()) currentIdx = -1;
-                if (analyzer != null) analyzer.setPreferred(currentIdx);
-                overlayView.clear();
-                smoother.reset();
-                lastOkTs = 0;
-                tracking = false;
-                missFrames = 0;
-                refreshGuide();
-                Trace.log("Matcher", "重建完成 " + ready + "/" + n + " 缓存命中 " + hitCache);
-                if (n == 0) {
-                    toast("目标库已清空");
-                } else if (ready < n) {
-                    // 把差的那几个是谁打出来，否则永远只能看到「个别图片特征不足」
-                    StringBuilder sb = new StringBuilder("目标就绪 " + ready + "/" + n);
-                    sb.append("，特征不足：");
-                    for (int i = 0; i < bad.size() && i < 2; i++) {
-                        if (i > 0) sb.append("、");
-                        sb.append(bad.get(i));
-                    }
-                    if (bad.size() > 2) sb.append(" 等 " + bad.size() + " 张");
-                    toastLong(sb.toString());
-                    Trace.log("Matcher", "重建缺 " + bad.size() + " 个：" + bad);
-                }
-                // 预热期间又入库/删除/重新加载了目标：补一轮（此时 matcherLoading 已放开）
-                if (stale || store.size() != n) main.postDelayed(this::rebuildMatcher, 400);
-            });
-        }, "rebuild-matcher").start();
-    }
-
-    /** 预热顺序：当前选中 → 最近命中 → 其余。常用的目标先可用，不用等整库装完。 */
-    private int[] buildLoadOrder(int n) {
-        int[] order = new int[n];
-        boolean[] used = new boolean[n];
-        int k = 0;
-        if (currentIdx >= 0 && currentIdx < n && !used[currentIdx]) {
-            order[k++] = currentIdx;
-            used[currentIdx] = true;
-        }
-        for (int idx : store.recentIndices()) {
-            if (idx >= 0 && idx < n && !used[idx]) {
-                order[k++] = idx;
-                used[idx] = true;
-            }
-        }
-        for (int i = 0; i < n; i++) {
-            if (!used[i]) order[k++] = i;
-        }
-        return order;
-    }
-
 
     /** 从本地索引恢复上次选中的目标；索引为空时只刷新提示 */
     private void restoreLibrary() {
-        if (matcher == null || store.size() == 0) {
+        if (store == null || store.size() == 0) {
             refreshLibraryState();
             return;
         }
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         int idx = store.indexOfFile(sp.getString(KEY_CUR_FILE, ""));
         currentIdx = idx >= 0 ? idx : -1;
-        rebuildMatcher();
+        refreshLibraryState();
     }
 
     /** 长按相册：目标库列表，可逐个删除或清空 */
@@ -2358,10 +1623,8 @@ public class MainActivity extends ComponentActivity {
                     for (int i = store.size() - 1; i >= 0; i--) store.remove(i);
                     currentIdx = -1;
                     setStoredCurrent("");
-                    overlayView.clear();
-                    smoother.reset();
-                    tracking = false;
-                    rebuildMatcher();
+                    clearTracked();
+                    if (tracearScanner != null) tracearScanner.invalidate();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -2378,13 +1641,11 @@ public class MainActivity extends ComponentActivity {
                     if (wasCurrent) {
                         currentIdx = -1;
                         setStoredCurrent("");
-                        overlayView.clear();
-                        smoother.reset();
-                        tracking = false;
+                        clearTracked();
                     } else if (idx < currentIdx) {
                         currentIdx--;
                     }
-                    rebuildMatcher();
+                    if (tracearScanner != null) tracearScanner.invalidate();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -2398,7 +1659,7 @@ public class MainActivity extends ComponentActivity {
     // ======================= 相机 =======================
 
     private void ensurePermissionThenCamera() {
-        if (matcher == null) return;
+        if (tracearScanner == null) return;
         List<String> need = new ArrayList<>();
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -2418,8 +1679,18 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void startCamera() {
-        if (!opencvReady) return;
-        if (analysisExecutor == null) analysisExecutor = Executors.newSingleThreadExecutor();
+        if (tracearScanner == null) return;
+        if (analysisExecutor == null) {
+            // CV 分析线程默认可能落在小核；抬到 DISPLAY 优先级，避免被 UI/解码线程挤下去。
+            analysisExecutor = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(() -> {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+                    r.run();
+                }, "camera-analysis");
+                t.setDaemon(true);
+                return t;
+            });
+        }
 
         ListenableFuture<ProcessCameraProvider> future = ProcessCameraProvider.getInstance(this);
         future.addListener(() -> {
@@ -2474,23 +1745,19 @@ public class MainActivity extends ComponentActivity {
         }
         // 分析流只在扫描模式绑定：做识别/跟踪。拍照模式不绑分析流，
         // 避免空跑帧处理；滤镜预览走相机管线本身。
-        analyzer = new TrackerAnalyzer(engine, new TrackerAnalyzer.Listener() {
+        analyzer = new TrackerAnalyzer(tracearScanner, new TrackerAnalyzer.Listener() {
             @Override
-            public void onTrack(FeatureMatcher.ScanResult sr) {
+            public void onTrack(TracearScanner.ScanResult sr) {
                 onAnalyzed(sr);
             }
         });
-        analyzer.setPreferred(currentIdx);
         applyFilterMode();
 
-        // 分析帧默认只有 640x480，映射到 1080p 屏上 1px 误差会放大成 2~3px，
-        // 边框自然“贴不准”。抬到 1280x960：ORB 仍在缩到 640 的低清帧上跑，
-        // 高清帧只用于角点亚像素精化和光流跟踪。
-        // 拍照模式的分析流只服务滤镜预览，提到 1920×1440 换取更锐的取景画面；
-        // 扫描模式还要跑跟踪，维持 1280×960 控制开销
-        // 扫描模式：hi 帧本来就是 960 长边，分析流给 1280x960 只是多一次缩放/拷贝；
-        // 直接要 960x720（= hi 帧的原生尺寸）省掉这一步，识别精度不变。
-        Size analysisSize = scanMode ? new Size(960, 720) : new Size(1920, 1440);
+        // 分析帧默认只有 640x480，映射到 1080p 屏上 1px 误差会放大成 2~3px。
+        // 扫描模式直接要 960×720：TraceAR 内部按长边 960 输出，少一次缩放/拷贝，
+        // 位姿投影的像素精度也保持不变。拍照模式的分析流只服务滤镜预览，
+        // 提到 1920×1440 换取更锐的取景画面。
+        Size analysisSize = scanMode ? new Size(640, 480) : new Size(1920, 1440);
         ResolutionSelector analysisRs = new ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
                 .setResolutionStrategy(new ResolutionStrategy(analysisSize,
@@ -2582,33 +1849,38 @@ public class MainActivity extends ComponentActivity {
             }
             cameraControl = camera.getCameraControl();
             applyScanFpsLock();
-            // 6 自由度平面位姿约束需要内参：拿到相机就喂给分析器（fx/宽，分辨率无关）
-            if (analyzer != null) {
-                try {
-                    analyzer.setFocalNorm(CameraIntrinsics.focalNorm(camera.getCameraInfo()));
-                } catch (Throwable ignore) {
-                }
-            }
-            proCamera.attach(camera);
-            if (proMode) reapplyPro();
             syncCaptureRotation();
             applyFlashMode();
             try {
-                maxZoom = camera.getCameraInfo().getZoomState().getValue().getMaxZoomRatio();
+                androidx.camera.core.ZoomState zs = camera.getCameraInfo().getZoomState().getValue();
+                if (zs != null) {
+                    minZoom = zs.getMinZoomRatio();
+                    maxZoom = zs.getMaxZoomRatio();
+                } else {
+                    minZoom = 1f;
+                    maxZoom = 5f;
+                }
             } catch (Throwable ignore) {
+                minZoom = 1f;
                 maxZoom = 5f;
             }
             zoomRatio = 1f;
+            try {
+                if (cameraControl != null) cameraControl.setZoomRatio(zoomRatio);
+            } catch (Throwable ignore) {
+            }
             overlayView.clear();
-            smoother.reset();
+            renderPose.reset();
+            lastPoseQuad = null;
             lastOkTs = 0;
             buildZoomChips();
             if (shutter != null) shutter.setReady(true);
             Trace.log("Cam", "bound scan=" + (scanMode ? 1 : 0) + " streams=" + ucs.size()
                     + " analysis=" + (analysisUseCase != null ? 1 : 0)
                     + " shot=" + (imageCapture != null ? 1 : 0)
-                    + " video=" + (videoReady ? 1 : 0));
-            Log.i(TAG, "camera bound 4:3, maxZoom=" + maxZoom);
+                    + " video=" + (videoReady ? 1 : 0)
+                    + " zoom=[" + minZoom + "," + maxZoom + "]");
+            Log.i(TAG, "camera bound 4:3, zoom=" + minZoom + ".." + maxZoom);
             // 相机就绪后就把预录滚起来（仅拍照模式 + 开了动态照片）
             main.postDelayed(this::startRingRecord, 500);
         } catch (Throwable t) {
@@ -2729,13 +2001,12 @@ public class MainActivity extends ComponentActivity {
         if (videoRecording) return;
         // 旋转后旧的追踪框/叠加视频坐标系已失效，先清掉，再按新方向重排
         stopVideo();
-        if (overlayView != null) overlayView.clear();
-        if (smoother != null) smoother.reset();
+        renderPose.reset();
+        lastPoseQuad = null;
         tracking = false;
         currentIdx = -1;
         missFrames = 0;
         setStoredCurrent("");
-        if (analyzer != null) analyzer.setPreferred(-1);
         applyOrientationLayout();
         syncCaptureRotation();
     }
@@ -2755,20 +2026,22 @@ public class MainActivity extends ComponentActivity {
         }
     }
 
-    // ======================= 渲染期位姿预测 =======================
+    // ======================= 6DoF pose 渲染 =======================
 
+    /**
+     * 渲染循环：分析帧只负责更新 {@link #renderPose}；这里按显示时刻把 SE(3) 滤波位姿
+     * 外推并投影成四角。旧的 QuadSmoother、陀螺仪预测和单应四边形链路全部不再参与。
+     */
     private void startRenderLoop() {
-        if (renderLoop || gyro == null || !gyro.isRunning()) return;
+        if (renderLoop) return;
         renderLoop = true;
         Choreographer.getInstance().postFrameCallback(renderCallback);
     }
 
     private void stopRenderLoop() {
         renderLoop = false;
-        predBase = null;
-        predBaseRef = null;
-        java.util.Arrays.fill(predDelta, 0f);
-        lastPredQuad = null;
+        renderPose.reset();
+        lastPoseQuad = null;
     }
 
     /**
@@ -2780,12 +2053,12 @@ public class MainActivity extends ComponentActivity {
      */
     private static final float VIDEO_GROW = 1.03f;
     private final float[] videoQuadBuf = new float[8];
-    /** 最后一次「凸」的四边形：凹四边形按 TRIANGLE_STRIP 画会缺一角，宁可用上一帧的位置 */
-    private float[] lastDrawQuad;
-    /** 当前目标在显示方向上的真实宽高比（叠加视频居中裁切的依据） */
+    /** 当前目标真实宽高比（叠加视频居中裁切的依据） */
     private float curTargetAspect;
+    /** 本帧 pose 质量，渲染循环据此给追踪框着色 */
+    private float lastQuality = 1f;
 
-    /** 把识别框四角以中心为基准放大 {@link #VIDEO_GROW} 倍，交给视频叠加层（复用同一缓冲） */
+    /** 把 pose 投影框以中心为基准放大 {@link #VIDEO_GROW} 倍，交给视频叠加层 */
     private float[] grownQuad(float[] q) {
         float cx = (q[0] + q[2] + q[4] + q[6]) * 0.25f;
         float cy = (q[1] + q[3] + q[5] + q[7]) * 0.25f;
@@ -2796,13 +2069,7 @@ public class MainActivity extends ComponentActivity {
         return videoQuadBuf;
     }
 
-    /**
-     * 四边形是不是凸的。
-     *
-     * <p>GL 用两个三角形（TRIANGLE_STRIP）铺四边形：凸的时候正好铺满，一旦某个角被平滑/预测
-     * 拽到另外三点形成的三角形内部（凹四边形），两个三角形就会互相错开——要么缺一块（纸露出来），
-     * 要么糊到纸外面。平滑器逐角钳位移时有可能把形状掰凹，所以画之前必须挡一道。</p>
-     */
+    /** GL 用 TRIANGLE_STRIP 铺四边形，凹了会缺角；pose 投影偶尔越界时挡一道。 */
     private static boolean isConvexQuad(float[] q) {
         int sign = 0;
         for (int i = 0; i < 4; i++) {
@@ -2817,27 +2084,6 @@ public class MainActivity extends ComponentActivity {
         return true;
     }
 
-    /**
-     * 把四边形交给两个叠加层。
-     *
-     * <p>平滑后的形状可能被逐角钳位移掰凹，凹四边形用两个三角形画必然缺一块；
-     * 这时退回本帧未经平滑的观测值（识别内核已经保证它是凸的），再不行才沿用上一帧。</p>
-     */
-    private void applyQuadToViews(float[] q, float[] raw, float weight) {
-        float[] use = null;
-        if (q != null && isConvexQuad(q)) use = q;
-        else if (raw != null && isConvexQuad(raw)) use = raw;
-        if (use != null) lastDrawQuad = use.clone();
-        float[] draw = lastDrawQuad;
-        if (draw == null) return;
-        overlayView.setQuad(draw.clone(), weight);
-        videoGlView.setQuad(grownQuad(draw));
-        // 叠加视频的居中裁切按目标真实比例算：用四边形实测边长会随斜视角度漂，
-        // 越斜裁得越多（视频像被放大后切掉两侧），而不是跟着照片做透视变形。
-        if (curTargetAspect > 0f) videoGlView.setTargetAspect(curTargetAspect);
-    }
-
-    /** 预测位移小于 0.3px 就不必重绘，静止时省掉每帧的 invalidate */
     private static boolean movedEnough(float[] q, float[] last) {
         if (last == null) return true;
         for (int i = 0; i < 8; i++) {
@@ -2846,112 +2092,65 @@ public class MainActivity extends ComponentActivity {
         return false;
     }
 
-    /**
-     * 每个 vsync 把上一帧位姿按陀螺仪实测转角推到当前时刻。
-     * 预测量是"测量"出来的，不是速度外推，因此不会像纯速度预测那样冲过头。
-     */
+    /** 按显示时刻把 pose 投影到 View 坐标；不变则跳过绘制。 */
+    private void drawPose(long nowMs) {
+        if (overlayView == null || videoGlView == null || !renderPose.isValid()) return;
+        int vw = overlayView.getWidth();
+        int vh = overlayView.getHeight();
+        if (vw <= 0 || vh <= 0) return;
+        int fw = renderPose.frameW();
+        int fh = renderPose.frameH();
+        if (fw <= 0 || fh <= 0) return;
+        float s = Math.max(vw / (float) fw, vh / (float) fh);
+        float dx = (vw - fw * s) / 2f;
+        float dy = (vh - fh * s) / 2f;
+        float[] q = new float[8];
+        if (!renderPose.project(nowMs, s, dx, dy, frontCam, q)) return;
+        if (!isConvexQuad(q) || !movedEnough(q, lastPoseQuad)) return;
+        lastPoseQuad = q.clone();
+        overlayView.setQuad(q, lastQuality);
+        videoGlView.setQuad(grownQuad(q));
+        if (curTargetAspect > 0f) videoGlView.setTargetAspect(curTargetAspect);
+    }
+
     private void onRenderFrame(long frameTimeNanos) {
-        if (!renderLoop || !tracking || predBase == null) {
+        if (!renderLoop || !tracking || !renderPose.isValid()) {
             renderLoop = false;
             return;
         }
-        long nowNs = SystemClock.elapsedRealtimeNanos();
-        // 太新（离采集不到 6ms）时预测意义不大，等下一帧
-        if (nowNs - predTsNs >= 6_000_000L) {
-            float[] q = predictQuad(nowNs);
-            if (q != null && isConvexQuad(q) && movedEnough(q, lastPredQuad)) {
-                lastPredQuad = q;
-                overlayView.setQuad(q, 0.9f);
-                // 没在放视频时不必每帧往 GL 线程送坐标
-                if (videoPlaying()) videoGlView.setQuad(grownQuad(q));
-            }
-        }
+        drawPose(SystemClock.elapsedRealtime());
         Choreographer.getInstance().postFrameCallback(renderCallback);
     }
 
-    /**
-     * 预览画面相对"此刻"滞后多少。
-     *
-     * <p>分析帧端到端延迟 que 里，相机管线那部分是预览同样要付的；
-     * 只有灰度转换 + ORB/LK 的耗时（an）是预览不用付的。所以预览滞后 ≈ que - an。
-     * 预测必须补到"用户眼前那一帧"：补到 now 会多推一整段摄像机管线，
-     * 观感就是视频/边框跑在手前面——这是之前"陀螺仪开了更糟"的真正原因。</p>
-     */
-    /** 预测补量：直接是"把位姿往前推多少毫秒的手部运动" */
-    private long predSpanNs() {
-        return Math.max(0, predSpanMs) * 1_000_000L;
+    /** 采集时刻的 pose 已投影四角，用于 AF 测光区域；渲染另有显示时刻外推。 */
+    private float[] captureQuad(TracearScanner.ScanResult sr, int vw, int vh) {
+        if (sr == null || !sr.result.ok || sr.frameW <= 0 || sr.frameH <= 0) return null;
+        float s = Math.max(vw / (float) sr.frameW, vh / (float) sr.frameH);
+        float dx = (vw - sr.frameW * s) / 2f;
+        float dy = (vh - sr.frameH * s) / 2f;
+        float[] q = new float[8];
+        for (int i = 0; i < 4; i++) {
+            float x = sr.result.corners[i * 2];
+            if (frontCam) x = sr.frameW - x;
+            q[i * 2] = x * s + dx;
+            q[i * 2 + 1] = sr.result.corners[i * 2 + 1] * s + dy;
+        }
+        return q;
     }
 
-    private float[] predictQuad(long nowNs) {
-        // 默认关：只补"分析帧时刻 → 预览末帧时刻"这段差，
-        // 补到 now 会多推约一帧，观感就是视频比手快（超调）。
-        if (!gyroPredict) return null;
-        if (gyro == null || !gyro.available() || predBase == null || predRawW <= 0 || predRawH <= 0) {
-            return null;
-        }
-        try {
-            if (kUnrot == null) {
-                double f = CameraIntrinsics.focalPx(camera == null ? null : camera.getCameraInfo(), predRawW);
-                kUnrot = RotationMath.cameraK(f, predRawW / 2.0, predRawH / 2.0);
-            }
-            long targetNs = predTsNs + predSpanNs();
-            if (targetNs <= predTsNs) return null;
-            double[] h = gyro.predictionHomography(predTsNs, targetNs, predRot, kUnrot,
-                    predRawW, predRawH);
-            if (h == null) return null;
-            // 帧坐标 -> 视图坐标是"缩放 + 平移"，把预测单应共轭过去
-            double[] sv = {predS, 0, predDx, 0, predS, predDy, 0, 0, 1};
-            double[] svi = RotationMath.invert3(sv);
-            if (svi == null) return null;
-            double[] hv = RotationMath.mul3(RotationMath.mul3(sv, h), svi);
-
-            float[] out = new float[8];
-            float[] pt = new float[2];
-            for (int i = 0; i < 4; i++) {
-                if (!Homog.apply(hv, predBase[i * 2], predBase[i * 2 + 1], pt)) return null;
-                // 兜底：时间戳错位或陀螺仪异常时，别把画面甩到屏幕外
-                if (Math.abs(pt[0] - predBase[i * 2]) > 90
-                        || Math.abs(pt[1] - predBase[i * 2 + 1]) > 90) {
-                    return null;
-                }
-                out[i * 2] = pt[0];
-                out[i * 2 + 1] = pt[1];
-            }
-            // 静止时陀螺预测只剩噪声：死区 + 低通，让"静止不抖、运动跟手"
-            float maxD = 0f;
-            for (int i = 0; i < 8; i++) {
-                float d = Math.abs(out[i] - predBase[i]);
-                if (d > maxD) maxD = d;
-            }
-            if (maxD < PRED_DEAD_PX) {
-                java.util.Arrays.fill(predDelta, 0f);
-                predCx = 0f;
-                predCy = 0f;
-                return null;
-            }
-            float a = predBase != predBaseRef ? 1f : PRED_SMOOTH;   // 新基准直接接管
-            for (int i = 0; i < 8; i++) {
-                predDelta[i] += (out[i] - predBase[i] - predDelta[i]) * a;
-                out[i] = predBase[i] + predDelta[i];
-            }
-            // 诊断：预测把框中心推了多少像素（分轴，用来判断俯仰到底补到了哪个方向）
-            predCx = ((out[0] + out[2] + out[4] + out[6])
-                    - (predBase[0] + predBase[2] + predBase[4] + predBase[6])) / 4f;
-            predCy = ((out[1] + out[3] + out[5] + out[7])
-                    - (predBase[1] + predBase[3] + predBase[5] + predBase[7])) / 4f;
-            dirPredX = predCx;
-            dirPredY = predCy;
-            if (gyro != null) gyro.lastRates(predGyro);   // 预测时刻的角速度，别用 HUD 缓存
-            predBaseRef = predBase;
-            return out;
-        } catch (Throwable t) {
-            return null;
-        }
+    private void clearTracked() {
+        if (overlayView != null) overlayView.clear();
+        if (videoGlView != null) videoGlView.clearQuad();
+        renderPose.reset();
+        lastPoseQuad = null;
+        tracking = false;
+        stopRenderLoop();
+        stopVideo();
     }
 
     // ======================= 追踪结果 =======================
 
-    private void onAnalyzed(FeatureMatcher.ScanResult sr) {
+    private void onAnalyzed(TracearScanner.ScanResult sr) {
         if (paused || !foreground) return;
         if (!scanMode) return;          // 拍照模式不识别：丢弃重启相机时在飞的帧
         long now = SystemClock.elapsedRealtime();
@@ -2966,7 +2165,7 @@ public class MainActivity extends ComponentActivity {
         if (applyScheduled.compareAndSet(false, true)) {
             // 上队首：位姿是"过期就废"的数据，排在 HUD/列表刷新后面等于白算
             main.postAtFrontOfQueue(() -> {
-                FeatureMatcher.ScanResult f = pendingFrame;
+                TracearScanner.ScanResult f = pendingFrame;
                 long arrived = SystemClock.elapsedRealtime();
                 applyScheduled.set(false);
                 if (f != null) {
@@ -2977,25 +2176,24 @@ public class MainActivity extends ComponentActivity {
         }
     }
 
-    private void applyResult(FeatureMatcher.ScanResult sr) {
+    private void applyResult(TracearScanner.ScanResult sr) {
         // 切回拍照模式时可能还有一帧排在主线程队列里：直接丢弃，别把框画回去
         if (!scanMode) {
-            if (overlayView != null) overlayView.clear();
+            clearTracked();
             return;
         }
-        final int hitIdx = sr != null ? sr.storeIdx : -1;
-        final boolean ok = sr != null && hitIdx >= 0 && sr.result != null && sr.result.ok;
-        final int good = ok ? sr.result.goodMatches : 0;
-        final int inliers = ok ? sr.result.inliers : 0;
-        final int scanned = sr != null ? sr.scanned : 0;
-        final int total = sr != null ? sr.total : 0;
-        final boolean trackedFrame = sr != null && sr.tracked;
-        final int frameW = sr != null ? sr.frameW : 0;
-        final int frameH = sr != null ? sr.frameH : 0;
-        final long latencyMs = sr != null ? sr.latencyMs : 0;
-        final float[] corners = ok ? sr.result.corners.clone() : null;
-        // 采集时刻：卡尔曼用它算 dt。原来的"回调到达时刻"混着分析耗时与主线程排队抖动
-        final long sampleMs = sr != null && sr.tsMs > 0 ? sr.tsMs : SystemClock.elapsedRealtime();
+        if (sr == null) return;
+        if (!sr.engineReady) {
+            // 目标库还在编译：不要按「丢失」累计，也不要继续画旧位姿
+            clearTracked();
+            refreshLibraryState();
+            updateVideoGain();
+            return;
+        }
+
+        final int hitIdx = sr.storeIdx;
+        final boolean ok = hitIdx >= 0 && sr.result.ok && sr.poseValid;
+        final int inliers = sr.result.inliers;
         final long now = SystemClock.elapsedRealtime();
 
         // 自动识别：命中即锁定该目标；连续丢失若干帧后释放，回到全库扫描
@@ -3006,9 +2204,6 @@ public class MainActivity extends ComponentActivity {
                         + " video=" + store.videoFile(hitIdx) + " remote=" + store.remoteId(hitIdx));
                 currentIdx = hitIdx;
                 setStoredCurrent(store.file(hitIdx));
-                if (analyzer != null) analyzer.setPreferred(hitIdx);
-                // 记住这张：下次进识别模式先比对它（落盘在后台线程）
-                store.touchRecent(hitIdx);
             }
             if (hitIdx < store.size()) syncVideoFor(hitIdx);
         } else {
@@ -3016,148 +2211,98 @@ public class MainActivity extends ComponentActivity {
             if (currentIdx >= 0 && missFrames >= LOST_FRAMES) {
                 currentIdx = -1;
                 setStoredCurrent("");
-                if (analyzer != null) analyzer.setPreferred(-1);
             }
         }
 
         int vw = overlayView.getWidth();
         int vh = overlayView.getHeight();
-
         boolean drew = false;
-        if (ok && frameW > 0 && frameH > 0 && vw > 0 && vh > 0) {
-            if (frontCam) {          // 前置预览是镜像的，分析帧不是，坐标需翻转
-                for (int i = 0; i < 4; i++) corners[i * 2] = frameW - corners[i * 2];
+        if (ok && vw > 0 && vh > 0) {
+            renderPose.update(sr);
+            if (!renderPose.isValid()) {
+                clearTracked();
+                updateVideoGain();
+                return;
             }
-            // 竖屏预览 FILL 铺满取景框，横屏预览 FIT 居中（全屏浮层布局），
-            // 识别框必须按同样的缩放规则映射，否则会与画面错位
-            float s = Math.max(vw / (float) frameW, vh / (float) frameH);
-            float dx = (vw - frameW * s) / 2f;
-            float dy = (vh - frameH * s) / 2f;
-            float[] q = new float[8];
-            for (int i = 0; i < 4; i++) {
-                q[i * 2] = corners[i * 2] * s + dx;
-                q[i * 2 + 1] = corners[i * 2 + 1] * s + dy;
-            }
-            // 光流跟踪帧位姿连续且稳定，直接给高权重；ORB 命中帧按内点数爬升
-            float weight = trackedFrame
-                    ? 0.9f
-                    : Math.min(1f, Math.max(0.5f, inliers / 50f));
-            // 跟踪帧：自适应低通（不做速度外推，所以不会超调），慢速时压掉逐帧抖动
-            // 跟踪帧的可信度按内点数给：信号黄/红之间跳时内点少，平滑更重，四角才不会跟着跳
-            float quality = Math.min(1f, Math.max(0.25f, inliers / 40f));
-            float[] sm = trackedFrame
-                    ? smoother.follow(q, quality, sampleMs)
-                    : smoother.update(q, weight, sampleMs);
             lastOkTs = now;
-            checkPredictDirection(q, sr.arriveMs);
-            nudgeFocus(sm, inliers);
-            if (sr.targetAspect > 0f) curTargetAspect = sr.targetAspect;
-            applyQuadToViews(sm, q, weight);
-            if ((quadTrace++ % 20) == 0) {
-                // lat : 采集→上屏总延迟；an : 分析耗时；que : 采集→分析回调（相机管线）；
-                // post: 回调→主线程执行（主线程排队）。三者相加≈lat，能定位延迟在哪一段
-                long capturedToCb = sr.arriveMs > 0 ? sr.arriveMs - sampleMs : -1;
-                long postMs = sr.arriveMs > 0 && now > sr.arriveMs ? now - sr.arriveMs : -1;
-                Trace.log("Quad", String.format(java.util.Locale.US,
-                        "q=[%.0f,%.0f %.0f,%.0f %.0f,%.0f %.0f,%.0f] view=%dx%d"
-                                + " fs=%dx%d lat=%d an=%d que=%d post=%d trk=%d pred=%d"
-                                + " span=%d dir=%d/%d pd=%.1f,%.1f od=%.1f,%.1f"
-                                + " gyro=%.1f,%.1f,%.1f rot=%d"
-                                + " dirP=%d/%d dirY=%d/%d fps=%.0f",
-                        sm[0], sm[1], sm[2], sm[3], sm[4], sm[5], sm[6], sm[7],
-                        videoGlView.getWidth(), videoGlView.getHeight(),
-                        frameW, frameH, now - sampleMs, latencyMs,
-                        capturedToCb, postMs, trackedFrame ? 1 : 0,
-                        gyroPredict ? 1 : 0,
-                        predSpanMs,
-                        dirSame, dirSame + dirOpposite,
-                        predCx, predCy, obsDx, obsDy,
-                        predGyro[0] * 57.2958f, predGyro[1] * 57.2958f,
-                        predGyro[2] * 57.2958f, sr.rotation,
-                        dirSameP, dirTotalP, dirSameY, dirTotalY, fps));
-            }
-            // 视频正在叠加时把追踪框藏起来，只留画面
+            lastQuality = sr.quality;
+            curTargetAspect = sr.targetAspect;
+            tracking = true;
+            float[] focusQuad = captureQuad(sr, vw, vh);
+            if (focusQuad != null) nudgeFocus(focusQuad, inliers);
+            // 不在分析帧里额外 draw：渲染循环每个 vsync 只调用一次 poseAt，
+            // 否则四元数半程 slerp 会在 30Hz 分析帧上多走一步，形成周期性抖动。
+            startRenderLoop();
             overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
             drew = true;
 
-            // 记录预测基准：渲染循环每帧把它按陀螺仪增量推到上屏时刻
-            predBase = sm.clone();
-            predTsNs = sampleMs * 1_000_000L;
-            predS = s;
-            predDx = dx;
-            predDy = dy;
-            predRawW = sr.rawW;
-            predRawH = sr.rawH;
-            predRot = sr.rotation;
-            kUnrot = null;
-            tracking = true;
-            startRenderLoop();
+            if ((quadTrace++ % 20) == 0) {
+                long capturedToCb = sr.arriveMs > 0 ? sr.arriveMs - sr.tsMs : -1;
+                Trace.log("Pose", String.format(Locale.US,
+                        "status=%d inliers=%d/%d q=%.2f t=%.3f,%.3f,%.3f"
+                                + " lag=%.1f/%.1f fs=%dx%d lat=%d an=%d native=%.1f"
+                                + " que=%d fps=%.0f",
+                        sr.status, inliers, sr.result.matches, sr.quality,
+                        sr.poseT[0], sr.poseT[1], sr.poseT[2],
+                        sr.posLagS * 1000, sr.rotLagS * 1000,
+                        sr.frameW, sr.frameH, now - sr.tsMs, sr.latencyMs,
+                        sr.stats.nativeMs, capturedToCb, fps));
+            }
         }
         if (!drew) {
-            if (smoother.isInited() && now - lastOkTs < HOLD_MS) {
-                // 保持期间把叠加视频先收掉（只留框），否则视频会停在原地像卡死
+            if (tracking && now - lastOkTs < HOLD_MS && renderPose.isValid()) {
+                // 保持期间把叠加视频先收掉（只留 pose 外推的框），避免视频停原地
                 if (now - lastOkTs > 120 && videoPlaying()) {
                     stopVideo();
                     overlayView.setTexture(null);
                 }
-                float[] hold = smoother.peek().clone();
-                applyQuadToViews(hold, null, 0.5f);   // 短暂丢失保持
+                startRenderLoop();
                 overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
             } else {
-                overlayView.clear();
-                videoGlView.clearQuad();
-                smoother.reset();
-                tracking = false;
-                stopRenderLoop();
-                stopVideo();
+                clearTracked();
             }
         }
 
         if (!drew) focusWatchdog(now);
         updateVideoGain();
+
         if (now - lastHudTs > 160) {
             lastHudTs = now;
-            int n = matcher == null ? 0 : matcher.targetCount();
+            int n = tracearScanner == null ? 0 : tracearScanner.markerCount();
             if (!scanMode) {
                 refreshScanChip();
             } else if (paused) {
                 statusText.setText("已暂停");
                 statusText.setTextColor(Color.parseColor("#FBBF24"));
-            } else if (matcherLoading) {
-                statusText.setText("目标加载 " + matcherLoadDone + "/" + matcherLoadTotal);
+            } else if (tracearScanner != null && tracearScanner.isBuilding()) {
+                statusText.setText("目标加载 " + tracearScanner.buildDone()
+                        + "/" + tracearScanner.buildTotal());
                 statusText.setTextColor(Color.parseColor("#FBBF24"));
             } else if (n == 0) {
                 statusText.setText("目标库为空 · 请先上传或同步作品");
                 statusText.setTextColor(Color.parseColor("#99FFFFFF"));
-            } else if (tracking && currentIdx >= 0 && currentIdx < store.size()) {
+            } else if (drew && currentIdx >= 0 && currentIdx < store.size()) {
                 String extra = "";
-                // 只显示真实下载进度；播完一轮回到 0% 是解码循环，不是缓冲，不能显示
                 if (videoStreaming && videoProgress >= 0 && videoProgress < 100) {
                     extra = " · 缓冲 " + videoProgress + "%";
-                }
-                else if (videoMsg != null && !videoMsg.isEmpty()) extra = " · " + videoMsg;
-                statusText.setText("自动识别 · " + store.name(currentIdx) + extra
-                        + (inliers >= 30 ? "" : " · 信号弱"));
-                statusText.setTextColor(inliers >= 30 ? UiKit.OK
-                        : (inliers >= 15 ? UiKit.WARN : UiKit.BAD));
+                } else if (videoMsg != null && !videoMsg.isEmpty()) extra = " · " + videoMsg;
+                statusText.setText("自动识别 · " + store.name(currentIdx) + extra);
+                statusText.setTextColor(sr.quality >= 0.55f ? UiKit.OK
+                        : (sr.quality >= 0.3f ? UiKit.WARN : UiKit.BAD));
             } else {
                 statusText.setText("扫描中 · 库内 " + n + " 个目标");
                 statusText.setTextColor(Color.parseColor("#99FFFFFF"));
             }
-            String nccStr = (sr != null && sr.result != null && sr.result.ncc >= 0)
-                    ? String.format(Locale.US, "%.2f", sr.result.ncc) : "--";
-            String stages = sr == null ? "" : String.format(Locale.US,
-                    "（prep %.1f · orb %.1f · match %.1f · align %.1f ms）",
-                    sr.stats.prepMs, sr.stats.orbMs, sr.stats.matchMs, sr.stats.alignMs);
-            metricText.setText(String.format(Locale.US,
-                    "命中 #%d · 内点 %d · 特征 %d\n本帧扫 %d/%d · %.1f fps%s\n"
-                            + "耗时 %d ms%s · 模板 %s · 缩放 %.1f×\n"
-                            + "分析帧 %dx%d · 取景框 %dx%d · rot %d",
-                    hitIdx, inliers, good, scanned, total, fps,
-                    trackedFrame ? " · 跟踪" : " · 重扫", latencyMs, stages, nccStr, zoomRatio,
-                    frameW, frameH, vw, vh, sr != null ? sr.rotation : 0));
-        }
 
+            String state = sr.tracked ? "跟踪" : (ok ? "检测" : "扫描");
+            metricText.setText(String.format(Locale.US,
+                    "命中 #%d · %s · 内点 %d/%d · 质量 %.2f\n"
+                            + "本帧比 %d/%d · %.1f fps · 耗时 %d ms\n"
+                            + "Rust %.1f ms · 位姿 z=%.2f · 帧 %dx%d · rot %d",
+                    hitIdx, state, inliers, sr.result.matches, sr.quality,
+                    sr.scanned, sr.total, fps, sr.latencyMs,
+                    sr.stats.nativeMs, sr.poseT[2], sr.frameW, sr.frameH, sr.rotation));
+        }
     }
 
     // ======================= 本地叠加视频 =======================
@@ -3309,42 +2454,6 @@ public class MainActivity extends ComponentActivity {
     }
 
     /**
-     * 陀螺预测方向自检：预测把框往哪边推，下一帧实际观测又往哪边动，
-     * 点积为正说明同向（方向正确），为负说明补偿把框推反了。
-     * 每 20 帧汇总一次打到 {@code Quad} 行的 dir=同向/总数。
-     */
-    private void checkPredictDirection(float[] q, long arriveMs) {
-        float cx = (q[0] + q[2] + q[4] + q[6]) / 4f;
-        float cy = (q[1] + q[3] + q[5] + q[7]) / 4f;
-        if (gyroPredict && hasObsCenter) {
-            float pdcx = dirPredX, pdcy = dirPredY;
-            float odx = cx - lastObsCx, ody = cy - lastObsCy;
-            float pm = (float) Math.hypot(pdcx, pdcy), om = (float) Math.hypot(odx, ody);
-            if (pm > 1.5f && om > 1.5f) {      // 两边都在真的动，才谈得上方向
-                boolean same = pdcx * odx + pdcy * ody > 0f;
-                if (same) dirSame++;
-                else dirOpposite++;
-                // 按本帧主导的角速度轴分开统计
-                float gx = Math.abs(predGyro[0]), gy = Math.abs(predGyro[1]);
-                if (gx > gy * 1.5f) {
-                    dirTotalP++;
-                    if (same) dirSameP++;
-                } else if (gy > gx * 1.5f) {
-                    dirTotalY++;
-                    if (same) dirSameY++;
-                }
-            }
-        }
-        if (hasObsCenter) {
-            obsDx = cx - lastObsCx;
-            obsDy = cy - lastObsCy;
-        }
-        lastObsCx = cx;
-        lastObsCy = cy;
-        hasObsCenter = true;
-    }
-
-    /**
      * 扫描模式的「对焦看门狗」：没认出目标时把钉住的对焦区域松开，让相机重新走一遍对焦行程。
      *
      * <p>{@link #nudgeFocus()} 会把 AF 区域钉在目标框上（为了拉开距离时优先往目标对焦），
@@ -3397,18 +2506,6 @@ public class MainActivity extends ComponentActivity {
                     + " w=" + (int) (q[2] - q[0]) + " inliers=" + inliers);
         } catch (Throwable t) {
             Log.w(TAG, "target focus failed", t);
-        }
-    }
-
-    private static Bitmap scaleTo(Bitmap src, int maxSide) {
-        float s = maxSide / (float) Math.max(src.getWidth(), src.getHeight());
-        if (s >= 1f) return src;
-        try {
-            return Bitmap.createScaledBitmap(src,
-                    Math.max(2, Math.round(src.getWidth() * s)),
-                    Math.max(2, Math.round(src.getHeight() * s)), true);
-        } catch (Throwable t) {
-            return src;
         }
     }
 
@@ -3499,14 +2596,12 @@ public class MainActivity extends ComponentActivity {
         videoRecording = true;
         paused = true;                       // 录制时冻结追踪框，成片只拍环境
         // 录像期间关闭目标识别：不做特征扫描，清掉目标叠加层/取景框，状态栏让给时间
-        if (analyzer != null) {
-            analyzer.setPreferred(-1);
-            analyzer.setPaused(true);
-        }
+        if (analyzer != null) analyzer.setPaused(true);
         stopVideo();
         overlayView.clear();
         videoGlView.clearQuad();
-        smoother.reset();
+        renderPose.reset();
+        lastPoseQuad = null;
         tracking = false;
         currentIdx = -1;
         missFrames = 0;
@@ -3697,7 +2792,7 @@ public class MainActivity extends ComponentActivity {
             toast("相机未就绪");
             return;
         }
-        if (matcher == null) {
+        if (tracearScanner == null) {
             toast("识别引擎初始化中，请稍候");
             return;
         }
@@ -4125,32 +3220,15 @@ public class MainActivity extends ComponentActivity {
         return o.outWidth > 0 && o.outHeight > 0;
     }
 
-    /** 把非 Normal 的 EXIF 方向物理旋转进像素；无旋转时原样返回，不重编码 */
+    /** 当前要套的颜色表 */
+    private LutFilter currentLut() {
+        return currentFilter == null ? null : currentFilter.lut();
+    }
+
     /**
      * 把 EXIF 方向烧进像素，并按拍摄比例中心裁剪；两件事都不需要就直接返回原文件，
      * 避免无谓的二次 JPEG 压缩。
      */
-    /** 专业模式下改过色温或红绿 = 手动白平衡（走数字 LUT，不碰相机 AWB） */
-    private boolean wbManual() {
-        return proMode && (proWbKelvin != null || proTint != 0);
-    }
-
-    /** 白平衡增益表（相对 5500K 中性） */
-    private LutFilter wbLut() {
-        if (!wbManual()) return null;
-        float[] g = ProCamera.wbGains(proWbKelvin == null ? 5500 : proWbKelvin, proTint);
-        return LutFilter.fromGains(g[0], g[1], g[2]);
-    }
-
-    /** 当前要套的颜色表：白平衡与滤镜复合，三者共用同一个出口 */
-    private LutFilter currentLut() {
-        LutFilter filter = currentFilter == null ? null : currentFilter.lut();
-        LutFilter wb = wbLut();
-        if (wb == null) return filter;
-        if (filter == null) return wb;
-        return wb.compose(filter);
-    }
-
     private static File normalizeCapture(File f, CaptureRatio ratio, boolean landscape,
                                          LutFilter lut) {
         if (f == null || !f.isFile()) return f;
@@ -4482,7 +3560,6 @@ public class MainActivity extends ComponentActivity {
         if (videoGlView != null) videoGlView.shutdown();
         main.removeCallbacks(hideZoom);
         stopRenderLoop();
-        if (gyro != null) gyro.stop();
 
         // 3. 解绑用例，停止投递新帧
         if (analyzer != null) analyzer.stop();
@@ -4494,8 +3571,8 @@ public class MainActivity extends ComponentActivity {
             }
         }
 
-        // 3. 等分析线程把手上的帧跑完，再释放 native Mat（否则 use-after-free 崩溃）。
-        // shutdownNow() 只发中断，不保证线程已经退出；低端机一帧 6 目标 ORB 可能超过
+        // 3. 等分析线程把手上的帧跑完，再释放 TraceAR 引擎句柄（否则 use-after-free 崩溃）。
+        // shutdownNow() 只发中断，不保证线程已经退出；低端机一帧多目标检测可能超过
         // 500ms。必须再等一次，仍不退出就宁可泄漏 native 内存，也不能在退出瞬间 UAF。
         boolean analysisStopped = analysisExecutor == null;
         if (analysisExecutor != null) {
@@ -4521,9 +3598,9 @@ public class MainActivity extends ComponentActivity {
         }
         if (analysisStopped) {
             if (analyzer != null) analyzer.release();
-            if (matcher != null) matcher.release();
+            if (tracearScanner != null) tracearScanner.release();
         } else {
-            // 进程马上退出；这里只记录，避免 native Mat 被仍在跑的帧线程使用。
+            // 进程马上退出；这里只记录，避免 TraceAR 引擎句柄被仍在跑的帧线程使用。
             Log.e(TAG, "analysis thread still alive on destroy; skip native release to avoid UAF");
         }
     }

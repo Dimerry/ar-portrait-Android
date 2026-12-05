@@ -1,7 +1,9 @@
 package com.dimerry.artrack;
 
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
+import android.media.MediaMetadataRetriever;
 import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.Handler;
@@ -37,6 +39,7 @@ public class VideoPlayerActivity extends ComponentActivity {
     private MediaPlayer player;
     private Surface surface;
     private int videoW = 0, videoH = 0;
+    private int videoRotation = 0;
     private boolean prepared = false;
     private boolean userPaused = false;
     private boolean resumeOnReturn = false;
@@ -138,12 +141,14 @@ public class VideoPlayerActivity extends ComponentActivity {
             player.setOnPreparedListener(mp -> {
                 prepared = true;
                 if (loading != null) loading.setVisibility(android.view.View.GONE);
+                readRotation();
                 applyTransform();
                 if (!userPaused) mp.start();
             });
             player.setOnVideoSizeChangedListener((mp, w, h) -> {
                 videoW = w;
                 videoH = h;
+                readRotation();
                 applyTransform();
             });
             player.setOnCompletionListener(mp -> {
@@ -172,8 +177,9 @@ public class VideoPlayerActivity extends ComponentActivity {
     }
 
     /**
-     * 直接用子 View 尺寸做等比 fit，而不是 TextureView.setTransform。
-     * setTransform 在部分机型上会被默认铺满覆盖，表现为放大裁切。
+     * 直接用子 View 尺寸做等比 fit，不用 setTransform（部分机型上 setTransform 会
+     * 被默认铺满覆盖，表现为放大裁切）。需要旋转时把 View 按 buffer 尺寸布局，
+     * 再用 View.setRotation 旋转到显示方向（避免 setTransform 冲突）。
      */
     private void applyTransform() {
         if (root == null || texture == null || videoW <= 0 || videoH <= 0) return;
@@ -183,12 +189,75 @@ public class VideoPlayerActivity extends ComponentActivity {
             root.post(this::applyTransform);
             return;
         }
-        float scale = Math.min(rw / (float) videoW, rh / (float) videoH);
-        int w = Math.max(1, Math.round(videoW * scale));
-        int h = Math.max(1, Math.round(videoH * scale));
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+        boolean swap = (videoRotation == 90 || videoRotation == 270);
+        int dw = swap ? videoH : videoW; // 显示宽
+        int dh = swap ? videoW : videoH; // 显示高
+        float scale = Math.min(rw / (float) dw, rh / (float) dh);
+        int dispW = Math.max(1, Math.round(dw * scale));
+        int dispH = Math.max(1, Math.round(dh * scale));
+        // 旋转时：view 按 buffer 比例布局，再旋转成目标显示尺寸
+        int vw = swap ? dispH : dispW;
+        int vh = swap ? dispW : dispH;
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(vw, vh);
         lp.gravity = Gravity.CENTER;
         texture.setLayoutParams(lp);
+        texture.setPivotX(vw / 2f);
+        texture.setPivotY(vh / 2f);
+        texture.setRotation(videoRotation);
+    }
+
+    /** 读取视频旋转元数据；与 VideoOverlay 同一条 HONOR 兼容保护。 */
+    private void readRotation() {
+        int rot = readRotationMeta();
+        if (rot < 0) rot += 360;
+        rot = rot % 360;
+        // 部分机型（如 HONOR）会把视频帧直接编码成竖屏，却仍带 rot=90，
+        // 再转一次就会“顺时针多转 90°”。帧本身已经是竖屏时忽略旋转元数据。
+        if ((rot == 90 || rot == 270) && videoH > videoW && videoW > 0) {
+            rot = 0;
+        }
+        // 兜底：无旋转元数据但视频是横向编码（常见 iPhone 动态照片内嵌 MOV/MP4：
+        // 传感器横向存储、无 rotation tag；服务端会按主图方向手动转正）。
+        // 仅对本应用视频目录下的文件生效，避免误转真正的横屏视频。
+        if (rot == 0 && videoW > videoH && videoW > 0 && path != null
+                && path.contains("/videos/")) {
+            rot = 90;
+        }
+        videoRotation = rot;
+    }
+
+    private int readRotationMeta() {
+        // 1) MediaMetadataRetriever
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(path);
+            String v = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            if (v != null) {
+                int rot = ((int) Float.parseFloat(v.trim())) % 360;
+                if (rot != 0) return rot;
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            try { r.release(); } catch (Throwable ignore) { }
+        }
+        // 2) MediaExtractor track format（部分 MOV/Live Photo 只在轨道里带旋转）
+        android.media.MediaExtractor ex = new android.media.MediaExtractor();
+        try {
+            ex.setDataSource(path);
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                android.media.MediaFormat fmt = ex.getTrackFormat(i);
+                String mime = fmt.getString(android.media.MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("video/")
+                        && fmt.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
+                    int rot = fmt.getInteger(android.media.MediaFormat.KEY_ROTATION);
+                    if (rot != 0) return rot;
+                }
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            try { ex.release(); } catch (Throwable ignore) { }
+        }
+        return 0;
     }
 
     private void toggle() {
