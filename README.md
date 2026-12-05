@@ -66,7 +66,6 @@
 - 识别叠加渲染：`TracearPose` 用滤波位姿 + 速度在显示时刻做外推/投影；`OverlayView` 画 pose 投影框，`VideoGlView` 按同一四角做 GL 透视贴图
 - 视频渲染：MediaCodec 硬解 + SurfaceTexture（OES 外部纹理）+ OpenGL ES 2.0
 - 网络与数据：`HttpURLConnection` + `org.json`，无第三方网络/JSON 库；本地 JSON/行文本索引，无数据库依赖
-- 变焦焦距：探测公开相机与厂商隐藏 ID（20/21/60-63），按 `LENS_INFO_AVAILABLE_FOCAL_LENGTHS` + `SENSOR_INFO_PHYSICAL_SIZE` 算 35mm 等效焦距；变焦条只把真实镜头标成 `xxmm`，数字变焦档标 `3×/5×`
 
 ## 目录结构
 
@@ -137,15 +136,6 @@ bash tools/test-tracear-host.sh
 ```
 
 签名文件 `keystore/arportrait-release.jks` 与口令配置在 `.gitignore` 中，不入库；release 构建需要本地自备。
-
-## 变焦与真实镜头焦距
-
-相机层仍是 CameraX。`CameraLensInfo` 会像 PhotonCamera 一样探测公开相机和厂商隐藏 ID（20/21/22/23/60-63），用物理焦距和传感器尺寸算出 35mm 等效焦距：
-
-- 变焦条上真实镜头档显示实际焦距（如 `26mm`、`52mm`），数字变焦档显示 `3×/5×`，不再把裁切倍率伪装成物理焦距。
-- 设置 → 拍摄 → **后置镜头** 会列出探测到的全部后置镜头焦距（K20 Pro 实测：`15 / 26 / 52 mm`）。
-
-**限制**：CameraX 的公开相机列表通常只有 `[0, 1]`，无法直接打开厂商隐藏的超广角/长焦；变焦条只会列出当前 CameraX 变焦范围能覆盖的镜头。K20 Pro 的 `15mm` 超广角会显示在设置页，但不会出现在变焦条。要像 PhotonCamera 一样直接切换三个物理镜头，需要把相机层从 CameraX 迁到 Camera2。
 
 ## 安装与使用
 

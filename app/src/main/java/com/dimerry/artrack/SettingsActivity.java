@@ -192,7 +192,6 @@ public class SettingsActivity extends ComponentActivity {
                         }),
                 row("识别引擎", TracearScanner.available() ? "TraceAR · Rust · 6DoF" : "native 未加载",
                         TracearScanner.available() ? UiKit.OK : null, null),
-                row("后置镜头", CameraLensInfo.summary(this), null, null),
                 row("显示追踪框", borderText(), borderMode() == BORDER_OFF ? null : UiKit.OK, v -> {
                     // 三态循环：已关闭 → 已开启 → 仅追踪框 → 已关闭
                     int next = (borderMode() + 1) % 3;
