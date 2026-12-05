@@ -63,8 +63,8 @@
 - 语言与构建：Java 17、Gradle 8.13、Android Gradle Plugin 8.5.2；minSdk 24（Android 7.0），targetSdk 34
 - 相机：CameraX 1.3.4（core / camera2 / lifecycle / video）
 - 视觉：TraceAR Rust 核心（`native/`，FAST + BRIEF 检测、帧间亚像素 patch 跟踪、单应、6DoF 平面位姿、SE(3) One Euro 滤波），编译为 `libtracear.so`，经 JNI 直接调用，不经过 WASM/WebView；**APK 不再包含 OpenCV**
-- 渲染：`TracearPose` 用滤波位姿 + 速度在显示时刻做外推/投影；`OverlayView` 画 pose 投影框，`VideoGlView` 按同一四角做 GL 透视贴图
-- 渲染：MediaCodec 硬解 + SurfaceTexture（OES 外部纹理）+ OpenGL ES 2.0
+- 识别叠加渲染：`TracearPose` 用滤波位姿 + 速度在显示时刻做外推/投影；`OverlayView` 画 pose 投影框，`VideoGlView` 按同一四角做 GL 透视贴图
+- 视频渲染：MediaCodec 硬解 + SurfaceTexture（OES 外部纹理）+ OpenGL ES 2.0
 - 网络与数据：`HttpURLConnection` + `org.json`，无第三方网络/JSON 库；本地 JSON/行文本索引，无数据库依赖
 
 ## 目录结构
@@ -82,8 +82,6 @@
 │       │   ├── TracearNative.java      libtracear.so 的 JNI 声明
 │       │   ├── TracearScanner.java     目标编译/缓存、逐帧 Y 平面、结果→ScanResult
 │       │   ├── TracearSelfTest.java    端侧自检（无需相机/实体照片）
-│       │   ├── CameraIntrinsics.java   从 Camera2 特性取像素焦距
-│       │   ├── Mats.java               Bitmap → 灰度 Mat
 │       │   ├── OverlayView.java        取景框、追踪框绘制
 │       │   ├── VideoOverlay.java       叠加视频解码调度与边下边播
 │       │   ├── VideoGlView.java        GL 透视贴图（OES 纹理）

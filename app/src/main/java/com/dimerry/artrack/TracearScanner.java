@@ -111,7 +111,6 @@ final class TracearScanner {
     private volatile boolean ready;
     private volatile boolean building;
     private volatile boolean released;
-    private volatile String lastError = "";
     private volatile int buildDone;
     private volatile int buildTotal;
 
@@ -151,10 +150,6 @@ final class TracearScanner {
 
     float sceneLuma() {
         return sceneLuma;
-    }
-
-    String lastError() {
-        return lastError;
     }
 
     /** 目标库版本变化时启动一次后台重建；分析线程每帧调用。 */
@@ -245,6 +240,7 @@ final class TracearScanner {
         }
 
         if (!ok) {
+            if (!error.isEmpty()) Log.w(TAG, "build unavailable: " + error);
             if (newHandle != 0) {
                 try {
                     TracearNative.nativeDestroy(newHandle);
@@ -252,7 +248,6 @@ final class TracearScanner {
                 }
             }
             synchronized (lock) {
-                lastError = error;
                 building = false;
                 destroyLocked();
                 ready = false;
@@ -284,7 +279,6 @@ final class TracearScanner {
             markerWidths = ws;
             markerHeights = hs;
             attemptedVersion = version;
-            lastError = "";
             ready = true;
             building = false;
         }
@@ -400,7 +394,6 @@ final class TracearScanner {
             }
         } catch (Throwable t) {
             Log.e(TAG, "process frame failed", t);
-            lastError = t.toString();
             ready = false;
             return null;
         }
