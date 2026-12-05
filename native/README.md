@@ -76,5 +76,7 @@ The returned buffer is `37` doubles per loaded marker:
  rqx,rqy,rqz,rqw, rtx,rty,rtz, focalRatio]
 ```
 
-Homographies map marker level-0 px → output-frame px; `TracearScanner` turns
-them into the existing `FeatureMatcher.ScanResult` corner format.
+Homographies map marker level-0 px → output-frame px. `TracearScanner` parses
+the pose fields into a `ScanResult`; `TracearPose` then uses the filtered 6DoF
+pose + SE(3) velocity to predict the display-time pose and project the marker
+plane. The old homography smoothing / gyro chain no longer exists.
