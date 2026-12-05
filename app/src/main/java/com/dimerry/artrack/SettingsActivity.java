@@ -180,12 +180,11 @@ public class SettingsActivity extends ComponentActivity {
 
         // ---- 关于 ----
         addSection("关于", new View[]{
-                row("版本", versionName(), null, null),
-                row("模式", ModeKit.themeModeLabel(this), null, v -> {
+                row("背景", ModeKit.themeModeLabel(this), null, v -> {
                     ModeKit.setThemeMode(this, ModeKit.nextThemeMode(this));
                     recreate();
                 }),
-                row("检查更新", "GitHub Release", null, v -> checkUpdate()),
+                row("检查更新", versionName(), null, v -> checkUpdate()),
                 row("TraceAR 自检", TracearScanner.available() ? "编译 + 合成帧 → 检查 JNI" : "native 库未加载",
                         null, v -> runTracearSelfTest()),
                 row("错误日志", "崩溃与运行轨迹", null, v -> crashDialog()),
