@@ -1,26 +1,32 @@
-# AR 相片 · Android 客户端
+# AR 相片 · Android 离线版
 
-把纸质照片变成动态影像的家庭 AR 相册客户端：相机对准照片，端侧实时识别并锁定，命中后在取景器原位叠加一段随透视变化的视频。
+把纸质照片变成动态影像的本地 AR 相册：相机对准实体照片，端侧实时识别并锁定，命中后在取景器原位叠加一段随透视变化的视频。
 
-纯原生 Android：CameraX 采集，TraceAR Rust 核心（JNI）做目标识别、6DoF 位姿解算与 SE(3) 滤波，MediaCodec 硬解视频，OpenGL ES 按位姿投影做透视贴图。识别、跟踪与叠加都在端侧完成，不依赖网络；云端素材库、家庭共享、回收站、打印需要连接 ar-portrait 服务端；应用内更新走 GitHub Releases，不依赖服务端。纯本地场景可使用 `offline` 分支的离线版。
+这是 `ar-portrait-Android` 的 **离线版**（`offline` 分支）。识别、跟踪、叠加、照片库、目标库都在手机本地完成，**不依赖 ar-portrait 服务端，不需要账号，不需要云端同步**；核心 AR 功能可离线使用。应用内「检查更新」走 GitHub Releases，仅在主动检查/下载更新时需要网络。
 
-> **1.3.0 是离线版当前发布。** `offline` 分支此后仅做有限维护（兼容性与严重问题修复，不保证持续功能更新）。与 ar-portrait 服务端配合使用请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)；`main` 1.3.0 已是其最后一个版本。
+> **1.3.0 是离线版当前发布。** `offline` 分支此后仅做有限维护（兼容性与严重问题修复，不保证持续功能更新）。需要与 ar-portrait 服务端配合的云端相册/家庭/打印等功能，请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)；`ar-portrait-Android` 主线 `main` 1.3.0 已是最后一个版本。
 
 ---
 
-## 与 ar-portrait 的关系
+## 离线版特点
 
-两个仓库独立开发、独立发版，代码不混放：本仓库不含服务端与 Web 前端代码，ar-portrait 仓库也不含 Android 客户端代码。它们是同一套 AR 相册的两端，职责互补：
+- **纯本地**：照片、视频、识别目标、回收站数据都保存在应用私有目录；无登录、无服务器地址、无云端相册。
+- **本地照片库**：从系统相册导入照片（可同时选 1 张照片 + 1 段视频配对），作为本地识别目标。
+- **本地视频配对**：在照片大图里为照片匹配/更换叠加视频，或直接播放已配对视频。
+- **本地回收站**：误删的照片可移入回收站，支持恢复或彻底删除；条目默认保留 30 天，到期自动清理。
+- **离线识别叠加**：TraceAR Rust 核心在端侧完成检测、跟踪、6DoF 位姿与透视叠加，不依赖网络和服务端模型。
+- **与主线数据隔离**：离线版包名为 `com.dimerry.artrack.offline`，应用名「AR相片离线版」，与 `main` 版本可并存但数据不互通。
 
-| 项目 | 负责 | 能力边界 |
-|---|---|---|
-| [ar-portrait](https://github.com/Dimerry/ar-portrait) | 服务端 + Web 管理端：账号、作品、媒体、打印、家庭、分享、客户端分发 | 有浏览器播放页（手势/陀螺仪视差），但没有相机采集与端侧跟踪入口，单独部署无法完成「对准照片 → 原位播放」的核心体验 |
-| 本仓库 `main` | 设备端 AR 客户端：相机、识别、跟踪、叠加、拍摄、云端相册 | 识别与叠加在端侧完成；云端素材库、家庭、回收站、打印需要连接 ar-portrait |
-| 本仓库 `offline` | 离线版：本地照片库 + 本地识别叠加 | 不依赖 ar-portrait，也不需要账号与网络 |
+### 相比主线（`main`）舍弃的功能
 
-- `main` **需要 ar-portrait 才能获得完整功能**。不接后端时，拍照、录像与本地已有目标的识别仍可用，但无法上传或同步云端素材，家庭、回收站与打印也不可用。
-- ar-portrait **需要设备端客户端才能交付核心 AR 体验**。它把素材、匹配与分发能力做成 `/api/v1`、`/api/app/*` 接口，对包括本项目在内的任何客户端开放。
-- `offline` 分支是纯本地版本，与 ar-portrait 没有依赖关系；离线版与主线使用不同包名，数据互不相通。
+离线版刻意去掉了所有依赖 ar-portrait 服务端的能力，数据只保存在本机：
+
+- **云端存储/同步**：无云端相册、无云端素材库、无登录后端、无服务器地址配置；不支持把照片/视频上传到服务端，也不支持从服务端同步目标库/素材。
+- **账号与家庭**：无账号登录、无家庭组、无成员管理、无家人作品共享。
+- **云端回收站**：不使用服务端回收站；改为本地回收站（仅本机数据）。
+- **分享**：无服务端分享链接/二维码等分享能力（分享依赖 ar-portrait 服务端）。
+- **打印**：无云端打印任务提交与队列查看（打印链路依赖 ar-portrait 服务端）。
+- **远程视频播放**：不从远程地址边下边播；叠加视频来自本地文件。
 
 ## 功能
 
@@ -29,35 +35,31 @@
 | 相机 | CameraX 预览 / 拍照 / 录像；跟随横竖屏；变焦；点按对焦；前后摄切换；闪光灯与手电 |
 | 识别 | TraceAR Rust 核心：FAST+BRIEF 多尺度检测、帧间亚像素 patch 跟踪、单应、6DoF 平面位姿与 SE(3) One Euro 滤波；锁定后不再重扫，丢失时每帧最多尝试 4 个目标 |
 | 观感 | 6DoF 位姿按相机采集时间戳对齐；渲染线程用滤波速度把位姿外推到显示时刻，四元数做半程 slerp，不再依赖陀螺仪或四边形平滑 |
-| 叠加 | MediaCodec 硬解 → SurfaceTexture → OpenGL ES；视频平面四角由 pose+K 透视投影得到；透明背景只画四边形内区域；本地文件直接播，远程地址边下边播 |
-| 目标库 | 端侧多目标库（原图 + 行文本索引 + 缩略图 LruCache）；云端素材同步入库；命中即播该目标关联的视频 |
-| 拍摄 | 短按拍照；长按录像 20 秒（固定 4:3、录环境音）；动态照片合成（Motion Photo）；上传前自动拆分动态照片、HEIC 转 JPEG |
+| 叠加 | MediaCodec 硬解 → SurfaceTexture → OpenGL ES；视频平面四角由 pose+K 透视投影得到；透明背景只画四边形内区域；叠加本地视频文件 |
+| 本地照片库 | 从系统相册导入照片作为识别目标（支持照片+视频配对）；浏览、查看大图、长按多选移至回收站 |
+| 本地目标库 | 端侧多目标库（原图 + 行文本索引 + 缩略图 LruCache）；导入后即可参与识别；命中即播该目标关联的视频 |
+| 拍摄 | 短按拍照；长按录像 20 秒（固定 4:3、录环境音）；动态照片合成（Motion Photo）；HEIC/动态照片相关媒体处理 |
 | 比例 | 成片 1:1 / 2:3 / 3:4 / 16:9，取景框同步；视频导出按比例重编码 |
 | 滤镜 | 内置 LUT/曲线滤镜、实时缩略预览、导入 Lightroom `.xmp`；仅拍照模式生效 |
 | 扫描模式 | 顶栏一键切换：3:4 竖屏取景、只跑识别与叠加、常亮手电两态（默认关）；拍照模式不绑分析 |
-| 上传 | 系统相册多选上传；拍摄队列保存待上传项，重启后仍可补传；上传成功回填云端 id 并入本地目标库 |
-| 云端相册 | 登录后端、分页拉取、缩略图/大图缓存、批量同步下载、删除、打印；内置全屏播放器（默认循环、点按暂停） |
-| 家庭 | 管理员建家庭、管成员、管家庭相册；成员浏览家庭成员与家庭相册；自己的作品与家人分享分栏展示 |
-| 回收站 | 云端作品软删除、单条恢复、清空回收站（永久删除） |
-| 升级 | 设置里检查 GitHub Releases 最新版本，下载 APK 并拉起系统安装器，不依赖服务端 |
+| 回收站 | 本地照片移入回收站后可恢复或彻底删除；默认保留 30 天，过期自动清理 |
+| 升级 | 设置里检查 GitHub Releases 最新版本，下载 APK 并拉起系统安装器；仅此操作需要网络 |
 | 构建 | JDK 17 + Gradle 8.13 + AGP 8.5.2，一键脚本产出签名 APK |
-
-> ⚠️ **打印功能未经实体打印机测试。** 客户端只负责提交打印任务与查看队列，实际出纸链路在 ar-portrait 服务端；发布前没有完成真机打印验证，请先在测试环境确认。
 
 ## 技术架构
 
 ```
-                        ┌──────────────── App（com.dimerry.artrack）────────────────┐
+                        ┌──────────────── App（com.dimerry.artrack.offline）─────────┐
   CameraX Preview ─────►│ GlPreviewView ──► OverlayView（追踪框）                    │
                         │                                                           │
   CameraX Analysis ────►│ TrackerAnalyzer ──► TracearScanner ──JNI──► libtracear.so │
                         │        │          （检测/跟踪 + 6DoF pose + SE(3) 滤波）  │
                         │        └─ TracearPose：按显示时刻外推 ──► 投影四角        │
                         │                                                           │
-  MP4 / 云端视频 ──────►│ VideoOverlay ──► MediaCodec ──► SurfaceTexture             │
+  本地 MP4 视频 ───────►│ VideoOverlay ──► MediaCodec ──► SurfaceTexture             │
                         │                                 └──► VideoGlView（GL 贴图）│
                         │                                                           │
-  ar-portrait 后端 ◄───►│ Backend ──► TargetSync / CloudAlbum / Family / Trash       │
+  本地照片库/目标库 ────►│ PhotoDb / PhotoLibrary / PhotoView / Trash                 │
                         │                └──► TargetStore（端侧目标库）             │
                         └───────────────────────────────────────────────────────────┘
 ```
@@ -67,7 +69,7 @@
 - 视觉：TraceAR Rust 核心（`native/`，FAST + BRIEF 检测、帧间亚像素 patch 跟踪、单应、6DoF 平面位姿、SE(3) One Euro 滤波），编译为 `libtracear.so`，经 JNI 直接调用，不经过 WASM/WebView；**APK 不再包含 OpenCV**
 - 识别叠加渲染：`TracearPose` 用滤波位姿 + 速度在显示时刻做外推/投影；`OverlayView` 画 pose 投影框，`VideoGlView` 按同一四角做 GL 透视贴图
 - 视频渲染：MediaCodec 硬解 + SurfaceTexture（OES 外部纹理）+ OpenGL ES 2.0
-- 网络与数据：`HttpURLConnection` + `org.json`，无第三方网络/JSON 库；本地 JSON/行文本索引，无数据库依赖
+- 本地数据：`PhotoDb`（SQLite 本地照片库）+ `TargetStore`（端侧目标库/回收站，文件+索引），无服务端依赖
 
 ## 目录结构
 
@@ -76,7 +78,7 @@
 ├── app/
 │   ├── build.gradle                版本号、ABI、签名配置
 │   └── src/main/
-│       ├── AndroidManifest.xml     相机 / 录音 / 网络 / 安装 APK 权限
+│       ├── AndroidManifest.xml     相机 / 录音 / 安装 APK 权限
 │       ├── java/com/dimerry/artrack/
 │       │   ├── MainActivity.java       相机预览、拍摄、识别调度、主界面
 │       │   ├── TrackerAnalyzer.java    CameraX 适配层：Y 平面 + 时间戳 → TraceAR
@@ -85,21 +87,20 @@
 │       │   ├── TracearScanner.java     目标编译/缓存、逐帧 Y 平面、结果→ScanResult
 │       │   ├── TracearSelfTest.java    端侧自检（无需相机/实体照片）
 │       │   ├── OverlayView.java        取景框、追踪框绘制
-│       │   ├── VideoOverlay.java       叠加视频解码调度与边下边播
+│       │   ├── VideoOverlay.java       叠加视频解码调度与本地播放
 │       │   ├── VideoGlView.java        GL 透视贴图（OES 纹理）
-│       │   ├── VideoPlayerActivity.java 云端相册内置全屏播放器
-│       │   ├── TargetStore.java        端侧目标库（图片 + 索引 + 缩略图）
-│       │   ├── TargetSync.java         云端素材 → 本地目标库同步
-│       │   ├── Backend.java            ar-portrait API 客户端（登录 / 列表 / 上传）
-│       │   ├── UpdateKit.java          GitHub / 自建服务端检查更新与 APK 下载
-│       │   ├── CloudAlbumActivity.java 云端相册（同步 / 删除 / 打印 / 播放）
-│       │   ├── FamilyActivity.java     家庭与家庭相册
-│       │   ├── TrashActivity.java      回收站
-│       │   ├── SettingsActivity.java   服务器 / 账号 / 同步 / 上传 / 检查更新
-│       │   ├── CaptureQueue.java       已拍未传队列
+│       │   ├── VideoPlayerActivity.java 本地视频全屏播放器
+│       │   ├── PhotoLibraryActivity.java 本地照片库（导入 / 浏览 / 多选）
+│       │   ├── PhotoViewActivity.java  照片大图（播放/匹配视频、移入回收站）
+│       │   ├── PhotoDb.java            本地照片库数据库（SQLite）
+│       │   ├── PhotoImport.java        从系统相册导入照片（解码/EXIF/文件名）
+│       │   ├── TargetStore.java        端侧目标库与本地回收站
+│       │   ├── TrashActivity.java      回收站（恢复 / 彻底删除）
+│       │   ├── SettingsActivity.java   本地设置 / 检查更新 / 自检
+│       │   ├── UpdateKit.java          GitHub Releases 检查更新与 APK 下载
+│       │   ├── UploadKit.java          本地媒体类型识别
 │       │   ├── MediaPrep.java          动态照片拆分、HEIC 转 JPEG
 │       │   ├── MotionPhoto.java        系统相册动态照片合成
-│       │   ├── UploadKit.java          系统相册选择与 MIME 推断
 │       │   └── ...                     崩溃日志、图标、对话框等 UI 工具
 │       └── res/                    图标、主题、FileProvider 路径
 ├── native/                         TraceAR Rust 核心 + JNI（见 native/README.md）
@@ -126,7 +127,7 @@ bash tools/setup-android-build.sh
 
 # 2. 构建签名包（口令不落盘，可用环境变量或 keystore/keystore.properties）
 export AR_STORE_PASSWORD='你的口令'
-bash tools/build-apk.sh          # 先编 libtracear.so，再产出 ar-portrait-<versionName>.apk
+bash tools/build-apk.sh          # 先编 libtracear.so，再产出 ar-portrait-offline-<versionName>.apk
 
 # 3. 调试构建（Gradle 会自动跑 buildTracearNative；.so 已是最新时跳过）
 source tools/env.sh
@@ -143,33 +144,33 @@ bash tools/test-tracear-host.sh
 
 ### 从 GitHub Releases 下载
 
-1. 打开 [Releases](https://github.com/Dimerry/ar-portrait-Android/releases/latest)，下载最新的 `ar-portrait-<版本>.apk`（当前 `ar-portrait-offline-1.3.0.apk`）。
+1. 打开 [Releases](https://github.com/Dimerry/ar-portrait-Android/releases/latest)，下载最新的 `ar-portrait-offline-<版本>.apk`（当前 `ar-portrait-offline-1.3.0.apk`）。
 2. 在手机上允许「安装未知应用」，完成安装。
 3. 首次启动授予相机权限；需要录像/动态照片时再授予麦克风权限。
 
 ### 其他安装方式
 
-- 本地构建：`bash tools/build-apk.sh` 产出 `ar-portrait-<versionName>.apk`。
+- 本地构建：`bash tools/build-apk.sh` 产出 `ar-portrait-offline-<versionName>.apk`。
 - ADB：`adb install -r ar-portrait-offline-1.3.0.apk`。
 
-1. 主操作行左「相册」：打开系统照片选择器，选一张纹理丰富的照片（海报、书封、带图案的卡片），可再选 1 段视频；开启动态照片时会同时录一段 1080p 短片并合成为系统相册可识别的动态照片。上传前自动拆出主图与内嵌视频，上传完直接加入本地目标库。
-2. 短按快门拍一张；**长按快门录像**，最长 20 秒、固定与照片一致的 4:3 比例，并录制环境音。录制中内圆缩小、外环放大，外环从 12 点方向顺时针以绿色进度填充；目标识别暂停，顶栏直接显示录制时间，松手即保存到系统相册。
-3. 相机页跟随手机横竖屏旋转，照片和视频按实际拍摄方向保存。拍摄完成的照片/视频只存系统相册与待上传队列，**上传云端后才加入本地目标库**；拍照后可在设置里「上传照片」补传。
-4. 相机自动开始识别，对准照片即可；顶部状态显示「目标序号 · 内点数/fps · 搜索中/丢失」，点状态文字展开详细指标。
-5. **点屏幕任意位置重新对焦**（近距离/弱光下必须对焦）。
-6. 想要云端素材与视频，点顶栏「云」图标登录后端并同步素材库；同步会下载照片和已转码完成的视频；失败项会提示数量，再次同步只补缺失/失败项。
-7. 云端相册里点照片的「播放视频」使用应用内全屏视频层，默认循环，点画面暂停/继续；竖屏视频被重复旋转时会自动纠正。
-8. 云端相册中自己的作品排在前面；家庭成员添加的作品单独排在后面，分栏「家人分享」（只能由作者本人删除）。
-9. 云端相册下方有「回收站」入口：删除改为移入回收站，可单条恢复或清空（清空为永久删除）。
+### 使用流程
 
-本地库里没有的目标需要先「同步目标库」把云端作品下载到本地；识别、锁定与播放全部在端侧完成，不依赖服务端模型。
+1. **导入目标照片**：点主界面左侧「相册」进入本地照片库，导入系统相册里的照片。可一次选择「1 张照片 + 1 段视频」配对；导入后的照片会进入本地目标库，用于识别。
+2. **匹配叠加视频**：在照片库点开照片大图，可「播放视频 / 匹配视频 / 更改视频」。匹配后，相机识别到这张照片时会原位叠加对应视频。
+3. **拍摄**：短按快门拍照；**长按快门录像**（最长 20 秒，固定 4:3，录环境音）。拍摄结果保存到系统相册；需要作为识别目标时，再从照片库导入。
+4. **识别与叠加**：相机页会自动识别本地目标库中的照片。对准照片即可看到叠加视频；顶部状态显示识别状态，点状态文字可展开详细指标。
+5. **对焦**：点屏幕任意位置可重新对焦（近距离/弱光下建议手动对焦）。
+6. **管理**：照片库支持长按多选移至回收站；回收站可恢复或彻底删除，条目默认保留 30 天。
+7. **设置**：可切换动态照片、追踪框显示方式、背景主题；也可重载/清除本地目标库、检查更新、运行 TraceAR 自检、查看错误日志。
 
-## TraceAR Rust 内核与 6DoF 渲染（1.3.0）
+离线版不包含登录、云端相册、家庭共享、上传同步、云端打印等服务端功能。
+
+## TraceAR Rust 内核与 6DoF 渲染
 
 目标识别与位姿全部由 [TraceAR](https://github.com/CagKebabi/TraceAR) 的 Rust 核心完成：编译成 `libtracear.so`，由 JNI 直接调用，**不经过 WASM/WebView**，APK 已移除 OpenCV 与全部旧追踪代码。
 
 - **组成**：`native/tracear-core/` 是上游 0.2.1 的原样拷贝（MIT）；`native/src/lib.rs` 只做 JNI 类型转换；`TracearScanner` 负责目标编译/缓存与逐帧 Y 平面；`TracearPose` 负责 6DoF 渲染期外推；`OverlayView`/`VideoGlView` 只消费投影后的四角。
-- **目标编译**：同步/上传入库后，后台把目标图缩到 640 长边编译成 `.tracear`，缓存到 `files/targets/.tracear/<文件>.<长度>.<mtime>.s640.tracear`；目标库版本变化自动重建，旧缓存自动清理。
+- **目标编译**：导入目标后，后台把目标图缩到 640 长边编译成 `.tracear`，缓存到 `files/targets/.tracear/<文件>.<长度>.<mtime>.s640.tracear`；目标库版本变化自动重建，旧缓存自动清理。
 - **逐帧路径**：扫描模式直接请求 **640×480** 分析流；CameraX 的 direct Y 平面经 `nativeProcessYBuffer` 零拷贝进 Rust，旋转/灰度在**同一遍**里完成，不再先建未旋转灰度图再 `rotate()`。检测/跟踪、单应、6DoF pose 与 SE(3) 滤波都在 Rust 里完成，返回每目标 37 个 double（status、单应、内点/质量、滤波/原始 pose、速度/角速度/群延迟、焦距比）。
 - **渲染路径（与 Web 对齐的增稳链）**：`TracearPose` 按分析帧交付时刻缓存 pose，每个 vsync **只调用一次** `poseAt`：
   1. 用 RAW 连续帧的瞬时位移做 EMA，驱动 filtered/raw 混合（静止时噪声不会把 alpha 顶起来）；
@@ -204,80 +205,26 @@ bash tools/test-tracear-host.sh
 - 前端摄像头分析帧不镜像，显示时翻转 x；后置不翻转。
 - 分析帧时间戳统一到 `elapsedRealtime`；渲染循环按当前 `elapsedRealtime` 外推。
 
-## 后端接口
-
-客户端只调用 ar-portrait 的公开接口，前缀 `/api/v1`；写操作需带 `X-CSRF-Token`（登录响应体返回），会话 Cookie 名为 `ar_sid`。
-
-| 分组 | 端点 |
-|---|---|
-| 认证 | `POST /auth/login`、`GET /auth/me` |
-| 作品 | `GET /items`、`POST /items`、`DELETE /items/{id}`、`POST /items/{id}/restore`、`POST /items/trash/empty`、`GET /items/stats`、`POST /items/{id}/print` |
-| 媒体 | `POST /media?name=`、`GET /f/{name}`（支持 Range） |
-| 家庭 | `GET/POST /families`、`GET/POST/DELETE /families/{id}/members`、`GET/POST/DELETE /families/{id}/items` |
-| 用户 | `GET /users` |
-
-客户端更新默认不经过服务端：设置页读取 GitHub `releases/latest`，下载 Release 里的 APK 资产后交给系统安装器。需要从自建 ar-portrait 升级时，构建时用 `AR_UPDATE_FEED_URL` 指向 `/api/app/latest`，见「发布与更新」。
-
-服务器地址支持 `http://` 与 `https://`。为方便自建/局域网环境使用自签名证书，客户端放行了 HTTPS 证书校验失败（含主机名校验），**公网部署请自行收紧为只信任自有 CA**。
-
 ## 发布与更新
 
-### 默认：GitHub Releases
-
-- 发布：在 `main` 上打 `v<versionName>` tag，创建 GitHub Release，附签名的 `ar-portrait-<versionName>.apk`。
-- Release 附件只用正式版本号（如 `ar-portrait-1.3.0.apk`、`ar-portrait-offline-1.3.0.apk`）；实验包 `-exp<N>` 只用于自建测试，不进 Release。
-- 更新：设置 →「检查更新」读取 GitHub Releases API，取最新 Release 的第一个 `.apk` 资产下载并安装；无需登录 ar-portrait。
-
-### 改为自建 ar-portrait 更新源（开发迭代）
-
-自建部署时可以让测试机直接从自己的服务端升级。更新源是构建期参数，默认 GitHub：
-
-```bash
-# 方式一（推荐）：环境变量，交给签名构建脚本
-AR_UPDATE_FEED_URL=http://192.168.1.10:8090/api/app/latest \
-  bash tools/build-apk.sh
-
-# 方式二：在 gradle.properties 写入同一属性，再用 Android Studio / Gradle 构建
-# AR_UPDATE_FEED_URL=http://192.168.1.10:8090/api/app/latest
-```
-
-服务端准备：
-
-1. 把 APK 放进 ar-portrait 数据目录的 `releases/`（容器内为 `/data/releases`）。
-2. 以管理员身份登记版本（需登录会话与 `X-CSRF-Token`）：
-
-   ```bash
-   curl -X POST http://192.168.1.10:8090/api/v1/app/releases \
-     -H "Cookie: ar_sid=<会话>" -H "X-CSRF-Token: <csrf>" \
-     -H "Content-Type: application/json" \
-     -d '{"versionCode":70,"versionName":"1.3.0","fileName":"ar-portrait-offline-1.3.0.apk","notes":"离线版稳定版","minSupportedVersionCode":0}'
-   ```
-
-3. 客户端读取 `/api/app/latest`，自动识别 `versionCode` 格式；`downloadUrl` 为相对路径时会按更新源的主机名补全。
-
-只想快速迭代时，也可以在没有激活版本的情况下写 `releases/latest.json` 作为兜底（字段与旧接口一致：`versionCode`、`versionName`、`file`、`size`、`sha256`、`notes`、`minSupportedVersionCode`）。
-
-- 打印：客户端只提交打印任务，打印链路在服务端，且未经实体打印机验证。
+- **默认更新源**：GitHub Releases（`https://api.github.com/repos/Dimerry/ar-portrait-Android/releases/latest`）。设置 →「检查更新」读取最新 Release 的 `.apk` 资产，下载后由系统安装器安装。
+- **发布**：在 `offline` 分支上打 `v<versionName>` tag，创建 GitHub Release，附签名的 `ar-portrait-offline-<versionName>.apk`（如 `ar-portrait-offline-1.3.0.apk`）。
+- **构建时可覆盖更新源**：如需自建更新源，可用 `AR_UPDATE_FEED_URL` 指定（支持 GitHub Releases JSON 或自建 `{"versionCode":...}` 格式）。离线版核心功能不依赖该能力。
 
 ## 已知问题
 
-> 1.3.0 是离线版当前发布，后续仅做有限维护。以下限制不再修复；需要与 ar-portrait 配合的完整客户端请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
+> 1.3.0 是离线版当前发布，后续仅做有限维护。以下限制不再修复；需要与 ar-portrait 服务端配合的完整客户端请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
 
 - **静止场景偶发视频闪烁**：目标静止时叠加视频偶尔闪一下，根因尚未定位。
 - **远距离 / 小目标**：目标只占画面宽 12%~15% 时锁定率明显下降，弱光、强运动模糊下更容易丢锁。
 - **动态照片**：依赖设备编码器与系统相册兼容性，部分机型可能无法识别。
 
-## 分支与版本
+## 版本
 
-| 分支 | 定位 | 规则 |
-|---|---|---|
-| `main` | 稳定发布线（已收尾） | 1.3.0 是最后一个版本，后续不再发新版 |
-| `experimental` | 历史实验分支 | 已收尾，仅用于追溯 |
-| `offline` | 离线版产品线（有限维护） | 1.3.0 起仅做兼容性/严重问题修复；去掉账号、云端相册、上传与打印，只用本地照片库与本地叠加 |
-
-> 例外：README 等文档更新可直接提交到 `main`（不含代码）。
-
-离线版 **1.3.0**（versionCode 70，有限维护）；主线 **1.3.0**（versionCode 71，已收尾）。离线版包名 `com.dimerry.artrack.offline`，应用名「AR相片离线版」，ABI `arm64-v8a` / `armeabi-v7a`。
+- 离线版 **1.3.0**（versionCode 70，`offline` 分支，有限维护）。
+- 包名 `com.dimerry.artrack.offline`，应用名「AR相片离线版」。
+- ABI：`arm64-v8a` / `armeabi-v7a`。
+- 主线 `main` 1.3.0 已收尾；后续配合 ar-portrait 服务端请使用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
 
 ## 开源项目与参考
 
