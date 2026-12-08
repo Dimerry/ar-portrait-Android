@@ -42,7 +42,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 API="${TRACEAR_API:-24}"
 TARGETS="${TRACEAR_ABIS:-arm64-v8a}"
-OUT_ROOT="arportrait/src/main/jniLibs"
+OUT_ROOT="app/src/main/jniLibs"
 
 declare -A TRIPLE=(
   [arm64-v8a]="aarch64-linux-android"
