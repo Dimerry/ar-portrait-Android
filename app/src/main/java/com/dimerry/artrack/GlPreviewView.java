@@ -34,6 +34,7 @@ import javax.microedition.khronos.opengles.GL10;
 public class GlPreviewView extends GLSurfaceView implements Preview.SurfaceProvider {
 
     private final Renderer renderer = new Renderer();
+    private volatile long lastDrawLogMs = 0;
     private final Object lock = new Object();
 
     private SurfaceTexture surfaceTexture;
@@ -360,6 +361,16 @@ public class GlPreviewView extends GLSurfaceView implements Preview.SurfaceProvi
             float top = c.height() > 0 ? c.top / bh : 0f;
             float right = c.width() > 0 ? c.right / bw : 1f;
             float bottom = c.height() > 0 ? c.bottom / bh : 1f;
+
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now - lastDrawLogMs > 2000) {
+                lastDrawLogMs = now;
+                Trace.log("PreviewGL", "draw vw=" + vw + " vh=" + vh
+                        + " buf=" + bs.getWidth() + "x" + bs.getHeight()
+                        + " disp=" + dispW + "x" + dispH
+                        + " rot=" + rot + " mir=" + mir
+                        + " crop=" + c + " scale=" + s);
+            }
 
             double rad = Math.toRadians(-rot);
             GLES20.glUseProgram(program);

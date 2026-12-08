@@ -2158,6 +2158,7 @@ public class MainActivity extends ComponentActivity {
         return false;
     }
 
+    private long lastMapLogMs = 0;
     private boolean projectSlot(TargetSlot slot, long nowMs, int vw, int vh) {
         TracearPose pose = slot.pose;
         if (!pose.isValid()) return false;
@@ -2167,6 +2168,12 @@ public class MainActivity extends ComponentActivity {
         float scale = Math.max(vw / (float) fw, vh / (float) fh);
         float dx = (vw - fw * scale) / 2f;
         float dy = (vh - fh * scale) / 2f;
+        if (nowMs - lastMapLogMs > 2000) {
+            lastMapLogMs = nowMs;
+            Trace.log("Map", "vw=" + vw + " vh=" + vh + " fw=" + fw + " fh=" + fh
+                    + " scale=" + scale + " dx=" + dx + " dy=" + dy
+                    + " scan=" + scanMode + " front=" + frontCam);
+        }
         if (!pose.project(nowMs, scale, dx, dy, frontCam, projQuadBuf)) return false;
         if (!isConvexQuad(projQuadBuf)) return false;
         if (!movedEnough(projQuadBuf, slot.lastQuad)) return true; // 仍有效，只是不重绘

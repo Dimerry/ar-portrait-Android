@@ -34,6 +34,7 @@ public final class Trace {
     }
 
     public static void log(String tag, String msg) {
+        try { android.util.Log.d("ARTrace", tag + ": " + msg); } catch (Throwable ignore) {}
         if (file == null) return;
         // 格式化仍在调用线程（保留准确时间/线程名），但不再同步打开/写入文件。
         String line = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(new Date())

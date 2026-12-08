@@ -464,6 +464,34 @@ public class VideoGlView extends TextureView implements TextureView.SurfaceTextu
         setViewSize(surfaceW, surfaceH);
         gl.post(() -> {
             if (videoSt != null) videoSt.setDefaultBufferSize(surfaceW, surfaceH);
+            // EGL 窗口表面绑定了旧尺寸；扫描全屏切换时必须重建，否则覆盖会错位/拉伸。
+            if (egContext != EGL14.EGL_NO_CONTEXT && egDisplay != EGL14.EGL_NO_DISPLAY && egConfig != null) {
+                try {
+                    EGL14.eglMakeCurrent(egDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
+                            EGL14.EGL_NO_CONTEXT);
+                    if (egSurface != EGL14.EGL_NO_SURFACE) {
+                        EGL14.eglDestroySurface(egDisplay, egSurface);
+                        egSurface = EGL14.EGL_NO_SURFACE;
+                    }
+                    st.setDefaultBufferSize(surfaceW, surfaceH);
+                    Surface surface = new Surface(st);
+                    egSurface = EGL14.eglCreateWindowSurface(egDisplay, egConfig, surface,
+                            new int[]{EGL14.EGL_NONE}, 0);
+                    surface.release();
+                    if (egSurface != null && egSurface != EGL14.EGL_NO_SURFACE) {
+                        EGL14.eglMakeCurrent(egDisplay, egSurface, egSurface, egContext);
+                        GLES20.glViewport(0, 0, surfaceW, surfaceH);
+                        GLES20.glClearColor(0f, 0f, 0f, 0f);
+                        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                        EGL14.eglSwapBuffers(egDisplay, egSurface);
+                        Trace.log("VideoGl", "resize surface " + surfaceW + "x" + surfaceH);
+                    } else {
+                        Trace.log("VideoGl", "resize failed: no surface");
+                    }
+                } catch (Throwable t) {
+                    Trace.log("VideoGl", "resize failed: " + t);
+                }
+            }
             requestDraw();
         });
     }
@@ -538,6 +566,7 @@ public class VideoGlView extends TextureView implements TextureView.SurfaceTextu
             if (!EGL14.eglMakeCurrent(egDisplay, egSurface, egSurface, egContext)) {
                 throw new IllegalStateException("eglMakeCurrent failed");
             }
+            GLES20.glViewport(0, 0, Math.max(1, w), Math.max(1, h));
 
             program = buildProgram();
             aPosLoc = GLES20.glGetAttribLocation(program, "aPos");
