@@ -331,6 +331,24 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeSetMaxPerFra
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeSetFocalRatio(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    ratio: jdouble,
+) {
+    let _ = guarded(&mut env, || {
+        let e = unsafe { engine_mut(handle)? };
+        if ratio > 0.0 {
+            e.session.set_focal_ratio(ratio);
+        } else {
+            e.session.clear_focal_ratio();
+        }
+        Ok(())
+    });
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeAddMarker(
     mut env: JNIEnv,
     _class: JClass,

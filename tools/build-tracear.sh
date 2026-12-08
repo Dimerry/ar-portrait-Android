@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build the vendored TraceAR Rust tracking core as Android .so files.
 #
-#   bash tools/build-tracear.sh              # arm64-v8a + armeabi-v7a
-#   TRACEAR_ABIS=arm64-v8a bash tools/build-tracear.sh
+#   bash tools/build-tracear.sh              # arm64-v8a
+#   TRACEAR_ABIS="arm64-v8a armeabi-v7a" bash tools/build-tracear.sh
 #
 # Requires: Rust (cargo) with the matching `*-linux-android` targets installed,
 # the Android NDK, and a host C toolchain (cargo needs one to link build
@@ -41,8 +41,8 @@ fi
 export PATH="$HOME/.cargo/bin:$PATH"
 
 API="${TRACEAR_API:-24}"
-TARGETS="${TRACEAR_ABIS:-arm64-v8a armeabi-v7a}"
-OUT_ROOT="app/src/main/jniLibs"
+TARGETS="${TRACEAR_ABIS:-arm64-v8a}"
+OUT_ROOT="arportrait/src/main/jniLibs"
 
 declare -A TRIPLE=(
   [arm64-v8a]="aarch64-linux-android"
@@ -85,6 +85,8 @@ for abi in $TARGETS; do
   if [ -n "${TRACEAR_CPU:-}" ]; then
     extra_flags="$extra_flags -C target-cpu=${TRACEAR_CPU}"
   fi
+  # 不把构建机的绝对路径/用户名写进 .so（panic 位置与调试信息）。
+  extra_flags="$extra_flags --remap-path-prefix=$PWD=/src --remap-path-prefix=$HOME=/build"
   env \
     "CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_LINKER=$linker" \
     "CC_${triple//-/_}=$linker" \

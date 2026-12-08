@@ -45,6 +45,9 @@ final class TracearNative {
 
     static native void nativeSetMaxPerFrame(long handle, int n);
 
+    /** Freeze the focal estimate (f / long side) at {@code ratio}; <= 0 resumes self-calibration. */
+    static native void nativeSetFocalRatio(long handle, double ratio);
+
     static native int nativeAddMarker(long handle, byte[] marker, double physicalWidth);
 
     static native int[] nativeAddPack(long handle, byte[] pack, double[] physicalWidths);
