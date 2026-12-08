@@ -104,6 +104,15 @@ public class VideoOverlay {
     private Thread worker;
     private MediaCodec codec;
     private volatile MediaPlayer player;
+    private volatile boolean muted = false;
+
+    public void setMuted(boolean m) {
+        muted = m;
+        final MediaPlayer mp = player;
+        if (mp != null) {
+            try { mp.setVolume(m ? 0f : 1f, m ? 0f : 1f); } catch (Throwable ignore) {}
+        }
+    }
     private Source current;
     private CacheDataSource stream;
     private VideoGlView glView;
@@ -215,7 +224,7 @@ public class VideoOverlay {
                     mp.setDataSource(ctx, Uri.parse(src.url), headers);
                 }
                 mp.setLooping(true);
-                mp.setVolume(1f, 1f);
+                mp.setVolume(muted ? 0f : 1f, muted ? 0f : 1f);
                 mp.setOnErrorListener((m, what, extra) -> {
                     Log.w(TAG, "audio error " + what + "/" + extra);
                     return true;
@@ -580,6 +589,19 @@ public class VideoOverlay {
     }
 
     // ---------------- 停止 ----------------
+
+    /**
+     * 异步停止：解码线程的 join 放到后台线程，主线程不被 600ms 卡住。
+     * 完成后回到主线程回调。
+     */
+    public void stopThen(final Runnable onStopped) {
+        Thread t = new Thread(() -> {
+            stop();
+            if (onStopped != null) main.post(onStopped);
+        }, "video-retire");
+        t.setDaemon(true);
+        t.start();
+    }
 
     public void stop() {
         running = false;

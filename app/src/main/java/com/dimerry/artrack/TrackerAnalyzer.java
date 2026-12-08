@@ -7,6 +7,8 @@ import androidx.annotation.NonNull;
 import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageProxy;
 
+import java.util.List;
+
 /**
  * CameraX 分析器：把 Y 平面和传感器时间戳直接交给 {@link TracearScanner}。
  *
@@ -18,7 +20,7 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
     private static final String TAG = "TrackerAnalyzer";
 
     public interface Listener {
-        void onTrack(TracearScanner.ScanResult sr);
+        void onTrack(List<TracearScanner.ScanResult> results);
     }
 
     private final TracearScanner scanner;
@@ -60,22 +62,27 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
             long tsMs = CameraClock.toElapsedMs(image.getImageInfo().getTimestamp());
             int rotation = image.getImageInfo().getRotationDegrees();
             long poseMs = SystemClock.elapsedRealtime();
-            TracearScanner.ScanResult sr = scanner.scan(image, rotation, tsMs);
-            if (sr == null) return;
-            sr.poseMs = poseMs;
-            sr.latencyMs = System.currentTimeMillis() - t0;
+            List<TracearScanner.ScanResult> results = scanner.scan(image, rotation, tsMs);
+            if (results == null || results.isEmpty()) return;
+            for (TracearScanner.ScanResult sr : results) {
+                sr.poseMs = poseMs;
+                sr.latencyMs = System.currentTimeMillis() - t0;
+            }
             if (frameCount++ % 60 == 0) {
+                TracearScanner.ScanResult sr = results.get(0);
+                int hits = 0;
+                for (TracearScanner.ScanResult r : results) {
+                    if (r.engineReady && r.storeIdx >= 0 && r.poseValid) hits++;
+                }
                 Log.d(TAG, "tracear frame " + sr.frameW + "x" + sr.frameH
                         + " raw=" + sr.rawW + "x" + sr.rawH
                         + " rot=" + rotation + " ready=" + sr.engineReady
-                        + " hit=" + sr.storeIdx + " tracked=" + sr.tracked
-                        + " inliers=" + sr.result.inliers + "/" + sr.result.matches
-                        + " q=" + sr.quality
+                        + " hits=" + hits + "/" + results.size()
                         + " markers=" + scanner.markerCount()
                         + " native=" + sr.stats.nativeMs
                         + " total=" + (System.currentTimeMillis() - t0) + "ms");
             }
-            listener.onTrack(sr);
+            listener.onTrack(results);
         } catch (Throwable t) {
             Log.e(TAG, "analyze error", t);
         } finally {

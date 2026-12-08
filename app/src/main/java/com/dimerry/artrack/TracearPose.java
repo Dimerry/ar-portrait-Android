@@ -21,6 +21,8 @@ package com.dimerry.artrack;
 final class TracearPose {
 
     private boolean valid;
+    /** 本帧位姿是否来自 sub-pixel tracker；Detected 帧只允许低权重参与。 */
+    private boolean tracked;
     private int storeIdx = -1;
     private long captureMs;
     private int frameW, frameH;
@@ -110,6 +112,7 @@ final class TracearPose {
         prevCaptureMs = poseTs;
         hasPrevRaw = true;
         storeIdx = sr.storeIdx;
+        tracked = sr.status == 2;
         captureMs = poseTs;
         frameW = sr.frameW;
         frameH = sr.frameH;
@@ -130,6 +133,7 @@ final class TracearPose {
 
     void reset() {
         valid = false;
+        tracked = false;
         storeIdx = -1;
         renderQ = null;
         hasPrevRaw = false;
@@ -192,6 +196,12 @@ final class TracearPose {
         double dq = quatAngle(q, rq);
         double alpha = Math.max(alphaSpeed, smoothstep(dp, 0.004, 0.02));
         double alphaRot = Math.max(alphaSpeed * 0.5, smoothstep(dq, 0.025, 0.09));
+        if (!tracked) {
+            // Detected 帧的 H 只经过一次全图检测，噪声比跟踪帧大；保留向 filtered
+            // pose 的收敛能力，但把 raw 权重压住，避免检测帧把显示位姿拽跳。
+            alpha = Math.min(alpha, 0.25);
+            alphaRot = Math.min(alphaRot, 0.15);
+        }
 
         for (int i = 0; i < 3; i++) {
             baseT[i] = t[i] + (rt[i] - t[i]) * alpha;

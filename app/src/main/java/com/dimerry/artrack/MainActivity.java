@@ -209,22 +209,38 @@ public class MainActivity extends ComponentActivity {
     private final List<TextView> ratioChips = new ArrayList<>();
     private static final String K_RATIO = "capture_ratio";
     /**
-     * 6DoF 渲染期外推：分析帧的 pose + SE(3) 速度，渲染线程按上屏时刻投影。
-     * 旧的四边形平滑、陀螺仪补偿都不再参与。
+     * 多目标识别/叠加：每个目标独立 pose + 独立视频槽，最多 6 个。
+     * 边框只画一个（当前主目标），视频按目标各自投影。
      */
-    private final TracearPose renderPose = new TracearPose();
+    private static final int MAX_AR_TARGETS = MultiVideoGlView.MAX_TARGETS;
+    private static final class TargetSlot {
+        final int viewIndex;
+        final TracearPose pose = new TracearPose();
+        int storeIdx = -1;
+        long lastSeenMs = 0;
+        float lastQuality = 1f;
+        float aspect = 0f;
+        float sceneGain = 1f;
+        String videoKey = "";
+        int videoNoneIdx = -1;
+        long videoRetryAt = 0;
+        volatile int videoProgress = -1;
+        volatile String videoMsg = "";
+        volatile boolean videoStreaming = false;
+        int candidateFrames = 0;
+        int candidateIdx = -1;
+        float[] lastQuad;
+        TargetSlot(int viewIndex) { this.viewIndex = viewIndex; }
+        void resetPose() { pose.reset(); lastQuad = null; }
+    }
+    private final java.util.HashMap<Integer, TargetSlot> slotsByTarget = new java.util.HashMap<>();
     private boolean renderLoop = false;
-    /** 上一帧 pose 投影出来的四边形，防止偶发非凸帧把画面甩飞 */
-    private float[] lastPoseQuad;
-    /**
-     * 追踪框显示方式：0=已关闭，1=已开启，2=仅追踪框（不叠视频，调试用）。
-     * 与设置页共用同一套取值（{@link SettingsActivity#K_BORDER_MODE}）。
-     */
+    /** 追踪框显示方式：0=已关闭，1=已开启，2=仅追踪框（不叠视频，调试用）。 */
     private int borderMode = SettingsActivity.BORDER_OFF;
     private static final String K_BORDER_VIDEO = "border_with_video";
     private final Choreographer.FrameCallback renderCallback = this::onRenderFrame;
-    /** 分析线程待交付的最新一帧结果 */
-    private volatile TracearScanner.ScanResult pendingFrame;
+    /** 分析线程待交付的最新一帧结果（多目标） */
+    private volatile java.util.List<TracearScanner.ScanResult> pendingFrame;
     private final java.util.concurrent.atomic.AtomicBoolean applyScheduled =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private float fps = 0f;
@@ -233,14 +249,10 @@ public class MainActivity extends ComponentActivity {
     private long lastFocusKickMs = 0;
     private long lastFrameTs = 0;
     private long lastHudTs = 0;
-    /** 连续未命中帧数：超阈值即释放锁定，回到全库扫描 */
-    private int missFrames = 0;
-    private static final int LOST_FRAMES = 20;
 
-    // ---- 本地视频叠加（离线版：无云端，全部本地） ----
-    private final VideoOverlay videoOverlay = new VideoOverlay();
-    /** 视频叠加层：解码器直接出帧到 SurfaceTexture，GPU 透视贴图（不再抽帧） */
-    private VideoGlView videoGlView;
+    // ---- 本地视频叠加（离线版：无云端，全部本地，多目标） ----
+    private MultiVideoGlView multiVideoGlView;
+    private final VideoOverlay[] videoOverlays = new VideoOverlay[MAX_AR_TARGETS];
     /** 拍摄：是否同时录一段短视频并合成为动态照片（默认开，可在设置里改） */
     private boolean captureMotion = false;
     /** 拍摄中标志，防重复触发 */
@@ -249,12 +261,6 @@ public class MainActivity extends ComponentActivity {
     private Recorder recorder;
     private VideoCapture<Recorder> videoCapture;
     private volatile boolean videoReady = false;
-    /** 叠加视频下载进度：-1 表示未在下载，0~100 为百分比 */
-    private volatile int videoProgress = -1;
-    /** 叠加视频异常提示（解码失败等），空串表示正常 */
-    private volatile String videoMsg = "";
-    /** 已确认「没有叠加视频」的目标下标，避免每帧重复探测 */
-    private int videoNoneIdx = -1;
     /** 拍摄录像状态 */
     private volatile File recordFile = null;
     private volatile long recordStartTs = 0;
@@ -309,13 +315,6 @@ public class MainActivity extends ComponentActivity {
     /** Finalize 只处理一次，防止超时兜底重复保存 */
     private boolean videoSaveHandled = false;
 
-    /** 播放失败后的重试冷却时间戳，避免每帧反复重建解码器 */
-    private volatile boolean videoStreaming = false;
-    private long videoRetryAt = 0;
-    /** 当前已启动/正在播放的源标识（视频路径或 URL），避免每帧重复重建解码器 */
-    private String videoKey = "";
-    /** 当前叠加视频对应的目标下标，-1 表示无 */
-    private int videoIdx = -1;
     /** 最近一次快门的拍摄时间戳：后处理完成时只允许它自己收尾，别去动更新的一张 */
     private volatile long lastShotTs;
     private Bitmap placeholderTex;
@@ -323,8 +322,6 @@ public class MainActivity extends ComponentActivity {
     private View shotFlash;
     /** 快门反馈时长：取景框黑 + 快门变暗同时开始/结束 */
     private static final long SHOT_FLASH_MS = 100;
-    /** 叠加视频的亮度系数（跟实景亮度走，平滑过渡） */
-    private float sceneGain = 1f;
     private ActivityResultLauncher<String[]> permissionLauncher;
     /** 录像需要环境音：单独申请麦克风权限 */
     private ActivityResultLauncher<String> audioPermissionLauncher;
@@ -405,6 +402,7 @@ public class MainActivity extends ComponentActivity {
                     return;
                 }
                 tracearScanner = new TracearScanner(store);
+                try { tracearScanner.setHotOrder(ScanHistory.recent(getApplicationContext())); } catch (Throwable ignore) {}
                 restoreLibrary();
                 ensurePermissionThenCamera();
             });
@@ -454,12 +452,14 @@ public class MainActivity extends ComponentActivity {
         applyFilterMode();
     }
 
-    /** store.reload() 完成后的主线程收尾：让 TraceAR 在扫描模式下按新库版本重建。 */
+    /** store.reload() 完成后的主线程收尾：目标库变化后补全 marker 缓存并重建引擎。 */
     private void refreshAfterStoreReload() {
         if (store == null) return;
         Trace.log("Main", "onResume targets=" + store.size());
         if (currentIdx >= store.size()) currentIdx = -1;
-        if (scanMode && tracearScanner != null) tracearScanner.ensureBuilt();
+        // 入库后补全编译：即使当前不在扫描模式，也提前遍历全库补齐缺失的 .tracear 缓存。
+        if (tracearScanner != null) tracearScanner.ensureBuilt();
+        TracearScanner.prebuildMissingAsync(store);
         refreshLibraryState();
         refreshGuide();
     }
@@ -477,15 +477,17 @@ public class MainActivity extends ComponentActivity {
         if (orientationListener != null) orientationListener.disable();
         stopRenderLoop();
         Trace.log("Main", "onPause stop video");
-        if (videoOverlay != null && (videoIdx != -1 || videoOverlay.isPlaying())) {
-            stopVideo();
-        }
+        stopAllVideos();
         // 回到前台重新走一次识别，避免沿用旧位姿直接续播
         currentIdx = -1;
-        missFrames = 0;
         tracking = false;
         if (overlayView != null) overlayView.clear();
-        if (videoGlView != null) videoGlView.clearQuad();
+        for (TargetSlot slot : slotsByTarget.values()) { if (slot != null) slot.resetPose(); }
+        slotsByTarget.clear();
+        for (int i = 0; i < MAX_AR_TARGETS; i++) {
+            VideoGlView gv = (multiVideoGlView == null) ? null : multiVideoGlView.view(i);
+            if (gv != null) { gv.clearQuad(); gv.showVideo(false); }
+        }
         setStoredCurrent("");
     }
 
@@ -622,6 +624,7 @@ public class MainActivity extends ComponentActivity {
                         zoomRatio = Math.max(minZoom, Math.min(maxZoom, zoomRatio * d.getScaleFactor()));
                         try {
                             cameraControl.setZoomRatio(zoomRatio);
+                            syncFocalPin();
                         } catch (Throwable ignore) {
                         }
                         refreshChips();
@@ -650,14 +653,27 @@ public class MainActivity extends ComponentActivity {
             return true;
         });
 
-        // 视频叠加层：解码器出帧到 SurfaceTexture，GPU 按四边形透视贴图（替代旧的抽帧方案）
-        videoGlView = new VideoGlView(this);
-
-
-        previewBox.addView(videoGlView, match());
-        videoGlView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
-                videoGlView.setViewSize(Math.max(1, r - l), Math.max(1, b - t)));
-        videoOverlay.attach(videoGlView);
+        // 视频叠加层：最多 6 个目标，每个目标独立解码/投影（互不影响）
+        multiVideoGlView = new MultiVideoGlView(this);
+        previewBox.addView(multiVideoGlView, match());
+        multiVideoGlView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int vw = Math.max(1, r - l);
+            int vh = Math.max(1, b - t);
+            for (int i = 0; i < MAX_AR_TARGETS; i++) {
+                VideoGlView gv = multiVideoGlView.view(i);
+                if (gv != null) gv.setViewSize(vw, vh);
+            }
+        });
+        for (int i = 0; i < MAX_AR_TARGETS; i++) {
+            VideoGlView gv = multiVideoGlView.view(i);
+            if (gv != null) {
+                gv.setDirectMode(false);
+                gv.showVideo(false);
+                VideoOverlay ov = new VideoOverlay();
+                ov.attach(gv);
+                videoOverlays[i] = ov;
+            }
+        }
 
         overlayView = new OverlayView(this);
         placeholderTex = buildPlaceholderTexture();
@@ -1504,11 +1520,7 @@ public class MainActivity extends ComponentActivity {
         Trace.log("Mode", "scan=" + (scanMode ? 1 : 0));
         // 扫描模式不需要动态照片，预录停掉，别占着编码器
         if (scanMode) stopRingDiscard();
-        if (overlayView != null) overlayView.clear();
-        renderPose.reset();
-        lastPoseQuad = null;
-        tracking = false;
-        stopRenderLoop();
+        clearTracked();
         stopVideo();
         updateModeChrome();
         updatePreviewBox();
@@ -1624,7 +1636,10 @@ public class MainActivity extends ComponentActivity {
                     currentIdx = -1;
                     setStoredCurrent("");
                     clearTracked();
-                    if (tracearScanner != null) tracearScanner.invalidate();
+                    if (tracearScanner != null) {
+                        try { tracearScanner.setHotOrder(ScanHistory.recent(getApplicationContext())); } catch (Throwable ignore) {}
+                        tracearScanner.invalidate();
+                    }
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -1645,7 +1660,10 @@ public class MainActivity extends ComponentActivity {
                     } else if (idx < currentIdx) {
                         currentIdx--;
                     }
-                    if (tracearScanner != null) tracearScanner.invalidate();
+                    if (tracearScanner != null) {
+                        try { tracearScanner.setHotOrder(ScanHistory.recent(getApplicationContext())); } catch (Throwable ignore) {}
+                        tracearScanner.invalidate();
+                    }
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -1747,8 +1765,8 @@ public class MainActivity extends ComponentActivity {
         // 避免空跑帧处理；滤镜预览走相机管线本身。
         analyzer = new TrackerAnalyzer(tracearScanner, new TrackerAnalyzer.Listener() {
             @Override
-            public void onTrack(TracearScanner.ScanResult sr) {
-                onAnalyzed(sr);
+            public void onTrack(java.util.List<TracearScanner.ScanResult> results) {
+                onAnalyzed(results);
             }
         });
         applyFilterMode();
@@ -1849,6 +1867,7 @@ public class MainActivity extends ComponentActivity {
             }
             cameraControl = camera.getCameraControl();
             applyScanFpsLock();
+            syncFocalPin();
             syncCaptureRotation();
             applyFlashMode();
             try {
@@ -1869,9 +1888,15 @@ public class MainActivity extends ComponentActivity {
                 if (cameraControl != null) cameraControl.setZoomRatio(zoomRatio);
             } catch (Throwable ignore) {
             }
+            syncFocalPin();
             overlayView.clear();
-            renderPose.reset();
-            lastPoseQuad = null;
+            for (TargetSlot slot : slotsByTarget.values()) { if (slot != null) slot.resetPose(); }
+            slotsByTarget.clear();
+            for (int i = 0; i < MAX_AR_TARGETS; i++) {
+                VideoGlView gv = (multiVideoGlView == null) ? null : multiVideoGlView.view(i);
+                if (gv != null) { gv.clearQuad(); gv.showVideo(false); }
+                if (videoOverlays[i] != null) videoOverlays[i].stop();
+            }
             lastOkTs = 0;
             buildZoomChips();
             if (shutter != null) shutter.setReady(true);
@@ -1983,6 +2008,32 @@ public class MainActivity extends ComponentActivity {
         }
     }
 
+    /**
+     * 用硬件内参 × 当前 zoom 锁定 TraceAR 焦距（f / 长边）。
+     * zoom 不变时不重复下发；拿不到内参则保持 core 自标定。
+     */
+    private void syncFocalPin() {
+        try {
+            if (tracearScanner == null || camera == null) return;
+            androidx.camera.camera2.interop.Camera2CameraInfo c2 =
+                    androidx.camera.camera2.interop.Camera2CameraInfo.from(camera.getCameraInfo());
+            float[] focals = c2.getCameraCharacteristic(
+                    android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+            android.util.SizeF sensor = c2.getCameraCharacteristic(
+                    android.hardware.camera2.CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+            if (focals == null || focals.length == 0 || sensor == null) return;
+            float fMm = focals[0];
+            float sensorLong = Math.max(sensor.getWidth(), sensor.getHeight());
+            if (fMm <= 0f || sensorLong <= 0f) return;
+            float z = zoomRatio > 0f ? zoomRatio : 1f;
+            float ratio = fMm * z / sensorLong;
+            tracearScanner.setFocalRatio(ratio);
+            Trace.log("ScanFocalPin", "f=" + ratio + " zoom=" + z + " fMm=" + fMm + " sensor=" + sensorLong);
+        } catch (Throwable t) {
+            Trace.log("ScanFocalPin", "skip: " + t);
+        }
+    }
+
     /** 重力方向 0/90/180/270 → Surface 旋转常量 */
     private int deviceTargetRotation() {
         switch (deviceRotationDeg) {
@@ -2000,12 +2051,8 @@ public class MainActivity extends ComponentActivity {
         // 录像时方向被锁住；真走到这里也不要动布局，避免录到一半画面重组
         if (videoRecording) return;
         // 旋转后旧的追踪框/叠加视频坐标系已失效，先清掉，再按新方向重排
-        stopVideo();
-        renderPose.reset();
-        lastPoseQuad = null;
-        tracking = false;
+        clearTracked();
         currentIdx = -1;
-        missFrames = 0;
         setStoredCurrent("");
         applyOrientationLayout();
         syncCaptureRotation();
@@ -2026,12 +2073,14 @@ public class MainActivity extends ComponentActivity {
         }
     }
 
-    // ======================= 6DoF pose 渲染 =======================
+    // ======================= 6DoF pose 渲染（多目标） =======================
 
-    /**
-     * 渲染循环：分析帧只负责更新 {@link #renderPose}；这里按显示时刻把 SE(3) 滤波位姿
-     * 外推并投影成四角。旧的 QuadSmoother、陀螺仪预测和单应四边形链路全部不再参与。
-     */
+    private static final float VIDEO_GROW = 1.03f;
+    private static final long VIDEO_HOLD_MS = 2500;
+
+    private final float[] videoQuadBuf = new float[8];
+    private final float[] projQuadBuf = new float[8];
+
     private void startRenderLoop() {
         if (renderLoop) return;
         renderLoop = true;
@@ -2040,23 +2089,7 @@ public class MainActivity extends ComponentActivity {
 
     private void stopRenderLoop() {
         renderLoop = false;
-        renderPose.reset();
-        lastPoseQuad = null;
     }
-
-    /**
-     * 视频四边形相对识别框的放大系数（以四边形中心为基准）。
-     *
-     * <p>用户要求 **1.03**：打印出来的实体照片边缘会露出相机预览（白边/纸边），
-     * 视频比框大 3% 正好把这圈边缘盖住。别再改回 1.0（会露边），也别改回 1.05
-     * （用户嫌盖得太多）。</p>
-     */
-    private static final float VIDEO_GROW = 1.03f;
-    private final float[] videoQuadBuf = new float[8];
-    /** 当前目标真实宽高比（叠加视频居中裁切的依据） */
-    private float curTargetAspect;
-    /** 本帧 pose 质量，渲染循环据此给追踪框着色 */
-    private float lastQuality = 1f;
 
     /** 把 pose 投影框以中心为基准放大 {@link #VIDEO_GROW} 倍，交给视频叠加层 */
     private float[] grownQuad(float[] q) {
@@ -2092,34 +2125,71 @@ public class MainActivity extends ComponentActivity {
         return false;
     }
 
-    /** 按显示时刻把 pose 投影到 View 坐标；不变则跳过绘制。 */
-    private void drawPose(long nowMs) {
-        if (overlayView == null || videoGlView == null || !renderPose.isValid()) return;
-        int vw = overlayView.getWidth();
-        int vh = overlayView.getHeight();
-        if (vw <= 0 || vh <= 0) return;
-        int fw = renderPose.frameW();
-        int fh = renderPose.frameH();
-        if (fw <= 0 || fh <= 0) return;
-        float s = Math.max(vw / (float) fw, vh / (float) fh);
-        float dx = (vw - fw * s) / 2f;
-        float dy = (vh - fh * s) / 2f;
-        float[] q = new float[8];
-        if (!renderPose.project(nowMs, s, dx, dy, frontCam, q)) return;
-        if (!isConvexQuad(q) || !movedEnough(q, lastPoseQuad)) return;
-        lastPoseQuad = q.clone();
-        overlayView.setQuad(q, lastQuality);
-        videoGlView.setQuad(grownQuad(q));
-        if (curTargetAspect > 0f) videoGlView.setTargetAspect(curTargetAspect);
+    private boolean projectSlot(TargetSlot slot, long nowMs, int vw, int vh) {
+        TracearPose pose = slot.pose;
+        if (!pose.isValid()) return false;
+        int fw = pose.frameW();
+        int fh = pose.frameH();
+        if (fw <= 0 || fh <= 0 || vw <= 0 || vh <= 0) return false;
+        float scale = Math.max(vw / (float) fw, vh / (float) fh);
+        float dx = (vw - fw * scale) / 2f;
+        float dy = (vh - fh * scale) / 2f;
+        if (!pose.project(nowMs, scale, dx, dy, frontCam, projQuadBuf)) return false;
+        if (!isConvexQuad(projQuadBuf)) return false;
+        if (!movedEnough(projQuadBuf, slot.lastQuad)) return true; // 仍有效，只是不重绘
+        slot.lastQuad = projQuadBuf.clone();
+        VideoGlView gv = (multiVideoGlView == null) ? null : multiVideoGlView.view(slot.viewIndex);
+        if (gv != null) {
+            gv.setQuad(grownQuad(projQuadBuf));
+            if (slot.aspect > 0f) gv.setTargetAspect(slot.aspect);
+        }
+        return true;
     }
 
     private void onRenderFrame(long frameTimeNanos) {
-        if (!renderLoop || !tracking || !renderPose.isValid()) {
+        if (!renderLoop || !tracking) {
             renderLoop = false;
             return;
         }
-        drawPose(SystemClock.elapsedRealtime());
+        long nowMs = SystemClock.elapsedRealtime();
+        int vw = overlayView == null ? 0 : overlayView.getWidth();
+        int vh = overlayView == null ? 0 : overlayView.getHeight();
+        boolean any = false;
+        TargetSlot primary = primarySlot(nowMs);
+        for (TargetSlot slot : slotsByTarget.values()) {
+            if (slot == null) continue;
+            if (!slot.pose.isValid()) continue;
+            if (nowMs - slot.lastSeenMs > VIDEO_HOLD_MS) continue;
+            boolean projected = projectSlot(slot, nowMs, vw, vh);
+            any = any || projected || slot.pose.isValid();
+        }
+        // 边框只画主目标
+        if (overlayView != null) {
+            if (primary != null && primary.lastQuad != null && nowMs - primary.lastSeenMs < HOLD_MS) {
+                overlayView.setQuad(primary.lastQuad, primary.lastQuality);
+                overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
+            } else {
+                overlayView.clear();
+            }
+        }
+        if (!any && slotsByTarget.isEmpty()) {
+            renderLoop = false;
+            return;
+        }
         Choreographer.getInstance().postFrameCallback(renderCallback);
+    }
+
+    private TargetSlot primarySlot(long nowMs) {
+        TargetSlot best = null;
+        for (TargetSlot slot : slotsByTarget.values()) {
+            if (slot == null || !slot.pose.isValid()) continue;
+            if (nowMs - slot.lastSeenMs > HOLD_MS) continue;
+            if (best == null || slot.lastSeenMs > best.lastSeenMs
+                    || (slot.lastSeenMs == best.lastSeenMs && slot.lastQuality > best.lastQuality)) {
+                best = slot;
+            }
+        }
+        return best;
     }
 
     /** 采集时刻的 pose 已投影四角，用于 AF 测光区域；渲染另有显示时刻外推。 */
@@ -2140,17 +2210,21 @@ public class MainActivity extends ComponentActivity {
 
     private void clearTracked() {
         if (overlayView != null) overlayView.clear();
-        if (videoGlView != null) videoGlView.clearQuad();
-        renderPose.reset();
-        lastPoseQuad = null;
+        for (TargetSlot slot : slotsByTarget.values()) {
+            if (slot == null) continue;
+            slot.resetPose();
+            stopSlotVideo(slot, true);
+            VideoGlView gv = (multiVideoGlView == null) ? null : multiVideoGlView.view(slot.viewIndex);
+            if (gv != null) { gv.clearQuad(); gv.showVideo(false); }
+        }
+        slotsByTarget.clear();
         tracking = false;
         stopRenderLoop();
-        stopVideo();
     }
 
-    // ======================= 追踪结果 =======================
+    // ======================= 追踪结果（多目标） =======================
 
-    private void onAnalyzed(TracearScanner.ScanResult sr) {
+    private void onAnalyzed(java.util.List<TracearScanner.ScanResult> results) {
         if (paused || !foreground) return;
         if (!scanMode) return;          // 拍照模式不识别：丢弃重启相机时在飞的帧
         long now = SystemClock.elapsedRealtime();
@@ -2161,233 +2235,374 @@ public class MainActivity extends ComponentActivity {
         lastFrameTs = now;
 
         // 只保留最新一帧：主线程来不及处理时直接覆盖，避免 Runnable 在主线程队列里堆积
-        pendingFrame = sr;
+        pendingFrame = results;
         if (applyScheduled.compareAndSet(false, true)) {
             // 上队首：位姿是"过期就废"的数据，排在 HUD/列表刷新后面等于白算
             main.postAtFrontOfQueue(() -> {
-                TracearScanner.ScanResult f = pendingFrame;
+                java.util.List<TracearScanner.ScanResult> f = pendingFrame;
                 long arrived = SystemClock.elapsedRealtime();
                 applyScheduled.set(false);
                 if (f != null) {
-                    f.arriveMs = arrived;
-                    applyResult(f);
+                    for (TracearScanner.ScanResult sr : f) sr.arriveMs = arrived;
+                    applyResults(f);
                 }
             });
         }
     }
 
-    private void applyResult(TracearScanner.ScanResult sr) {
-        // 切回拍照模式时可能还有一帧排在主线程队列里：直接丢弃，别把框画回去
+    private void applyResults(java.util.List<TracearScanner.ScanResult> results) {
         if (!scanMode) {
             clearTracked();
             return;
         }
-        if (sr == null) return;
-        if (!sr.engineReady) {
-            // 目标库还在编译：不要按「丢失」累计，也不要继续画旧位姿
+        if (results == null || results.isEmpty()) {
+            handleNoDetections();
+            return;
+        }
+        // engine not ready：单条 engineReady=false
+        boolean anyReady = false;
+        for (TracearScanner.ScanResult sr : results) { if (sr != null && sr.engineReady) { anyReady = true; break; } }
+        if (!anyReady) {
             clearTracked();
             refreshLibraryState();
-            updateVideoGain();
+            updateVideoGains();
             return;
         }
 
-        final int hitIdx = sr.storeIdx;
-        final boolean ok = hitIdx >= 0 && sr.result.ok && sr.poseValid;
-        final int inliers = sr.result.inliers;
         final long now = SystemClock.elapsedRealtime();
+        final java.util.HashSet<Integer> seen = new java.util.HashSet<>();
+        TracearScanner.ScanResult primary = null;
 
-        // 自动识别：命中即锁定该目标；连续丢失若干帧后释放，回到全库扫描
-        if (ok) {
-            missFrames = 0;
-            if (hitIdx != currentIdx && hitIdx < store.size()) {
-                Trace.log("Main", "hit idx=" + hitIdx + " name=" + store.name(hitIdx)
-                        + " video=" + store.videoFile(hitIdx) + " remote=" + store.remoteId(hitIdx));
-                currentIdx = hitIdx;
-                setStoredCurrent(store.file(hitIdx));
-            }
-            if (hitIdx < store.size()) syncVideoFor(hitIdx);
-        } else {
-            missFrames++;
-            if (currentIdx >= 0 && missFrames >= LOST_FRAMES) {
-                currentIdx = -1;
-                setStoredCurrent("");
-            }
+        // 先标记本帧命中的已有槽位，避免新目标在同一帧把它们挤掉。
+        for (TracearScanner.ScanResult sr : results) {
+            if (sr == null || !sr.engineReady) continue;
+            if (sr.storeIdx < 0 || !sr.result.ok || !sr.poseValid) continue;
+            seen.add(sr.storeIdx);
+            TargetSlot existing = slotsByTarget.get(sr.storeIdx);
+            if (existing != null) existing.lastSeenMs = now;
         }
 
-        int vw = overlayView.getWidth();
-        int vh = overlayView.getHeight();
-        boolean drew = false;
-        if (ok && vw > 0 && vh > 0) {
-            renderPose.update(sr);
-            if (!renderPose.isValid()) {
-                clearTracked();
-                updateVideoGain();
-                return;
-            }
-            lastOkTs = now;
-            lastQuality = sr.quality;
-            curTargetAspect = sr.targetAspect;
-            tracking = true;
-            float[] focusQuad = captureQuad(sr, vw, vh);
-            if (focusQuad != null) nudgeFocus(focusQuad, inliers);
-            // 不在分析帧里额外 draw：渲染循环每个 vsync 只调用一次 poseAt，
-            // 否则四元数半程 slerp 会在 30Hz 分析帧上多走一步，形成周期性抖动。
-            startRenderLoop();
-            overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
-            drew = true;
-
-            if ((quadTrace++ % 20) == 0) {
-                long capturedToCb = sr.arriveMs > 0 ? sr.arriveMs - sr.tsMs : -1;
-                Trace.log("Pose", String.format(Locale.US,
-                        "status=%d inliers=%d/%d q=%.2f t=%.3f,%.3f,%.3f"
-                                + " lag=%.1f/%.1f fs=%dx%d lat=%d an=%d native=%.1f"
-                                + " que=%d fps=%.0f",
-                        sr.status, inliers, sr.result.matches, sr.quality,
-                        sr.poseT[0], sr.poseT[1], sr.poseT[2],
-                        sr.posLagS * 1000, sr.rotLagS * 1000,
-                        sr.frameW, sr.frameH, now - sr.tsMs, sr.latencyMs,
-                        sr.stats.nativeMs, capturedToCb, fps));
-            }
-        }
-        if (!drew) {
-            if (tracking && now - lastOkTs < HOLD_MS && renderPose.isValid()) {
-                // 保持期间把叠加视频先收掉（只留 pose 外推的框），避免视频停原地
-                if (now - lastOkTs > 120 && videoPlaying()) {
-                    stopVideo();
-                    overlayView.setTexture(null);
+        for (TracearScanner.ScanResult sr : results) {
+            if (sr == null || !sr.engineReady) continue;
+            if (sr.storeIdx < 0 || !sr.result.ok || !sr.poseValid) continue;
+            TargetSlot slot = ensureSlot(sr.storeIdx, now);
+            if (slot == null) continue;
+            slot.lastSeenMs = now;
+            slot.lastQuality = sr.quality;
+            slot.aspect = sr.targetAspect;
+            slot.pose.update(sr);
+            if (!slot.pose.isValid()) continue;
+            if (sr.storeIdx < store.size()) {
+                if (currentIdx != sr.storeIdx) {
+                    Trace.log("Main", "hit idx=" + sr.storeIdx + " name=" + store.name(sr.storeIdx)
+                            + " video=" + store.videoFile(sr.storeIdx) + " remote=" + store.remoteId(sr.storeIdx));
                 }
-                startRenderLoop();
-                overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
-            } else {
-                clearTracked();
             }
+            // Detected 帧只建槽/更新位姿；视频起播与续显只在 Tracked 帧进行，
+            // 避免检测帧的 H 噪声把显示拽跳（Photon 523c7c26）。
+            if (sr.tracked) {
+                if (slot.candidateIdx == sr.storeIdx) slot.candidateFrames++;
+                else { slot.candidateIdx = sr.storeIdx; slot.candidateFrames = 1; }
+                if (slot.candidateFrames == 2) {
+                    try { ScanHistory.touch(getApplicationContext(), store.remoteId(sr.storeIdx)); } catch (Throwable ignore) {}
+                }
+                if (!uiBorderOnly()) {
+                    if (slot.candidateFrames >= 2) startVideoIfNeeded(slot, sr.storeIdx);
+                    showSlotVideo(slot);
+                } else {
+                    applyBorderOnlySlot(slot);
+                }
+            } else {
+                // 还没稳定跟踪：保持已有视频状态，不重新触发起播。
+                if (!uiBorderOnly()) showSlotVideo(slot);
+            }
+            if (primary == null || sr.quality > primary.quality) primary = sr;
         }
 
-        if (!drew) focusWatchdog(now);
-        updateVideoGain();
-
-        if (now - lastHudTs > 160) {
-            lastHudTs = now;
-            int n = tracearScanner == null ? 0 : tracearScanner.markerCount();
-            if (!scanMode) {
-                refreshScanChip();
-            } else if (paused) {
-                statusText.setText("已暂停");
-                statusText.setTextColor(Color.parseColor("#FBBF24"));
-            } else if (tracearScanner != null && tracearScanner.isBuilding()) {
-                statusText.setText("目标加载 " + tracearScanner.buildDone()
-                        + "/" + tracearScanner.buildTotal());
-                statusText.setTextColor(Color.parseColor("#FBBF24"));
-            } else if (n == 0) {
-                statusText.setText("目标库为空 · 请先上传或同步作品");
-                statusText.setTextColor(Color.parseColor("#99FFFFFF"));
-            } else if (drew && currentIdx >= 0 && currentIdx < store.size()) {
-                String extra = "";
-                if (videoStreaming && videoProgress >= 0 && videoProgress < 100) {
-                    extra = " · 缓冲 " + videoProgress + "%";
-                } else if (videoMsg != null && !videoMsg.isEmpty()) extra = " · " + videoMsg;
-                statusText.setText("自动识别 · " + store.name(currentIdx) + extra);
-                statusText.setTextColor(sr.quality >= 0.55f ? UiKit.OK
-                        : (sr.quality >= 0.3f ? UiKit.WARN : UiKit.BAD));
-            } else {
-                statusText.setText("扫描中 · 库内 " + n + " 个目标");
-                statusText.setTextColor(Color.parseColor("#99FFFFFF"));
+        // 没出现在本帧的目标：保持一小段时间，超时再清
+        java.util.ArrayList<Integer> toRemove = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<Integer, TargetSlot> e : slotsByTarget.entrySet()) {
+            TargetSlot slot = e.getValue();
+            if (slot == null) continue;
+            if (seen.contains(e.getKey())) continue;
+            long age = now - slot.lastSeenMs;
+            if (age > VIDEO_HOLD_MS) {
+                stopSlotVideo(slot, true);
+                slot.resetPose();
+                VideoGlView gv = (multiVideoGlView == null) ? null : multiVideoGlView.view(slot.viewIndex);
+                if (gv != null) { gv.clearQuad(); gv.showVideo(false); }
+                toRemove.add(e.getKey());
+            } else if (age > HOLD_MS) {
+                // 保持期间隐藏视频但不重置解码，避免重现时跳变
+                hideSlotVideo(slot);
             }
+        }
+        for (Integer k : toRemove) slotsByTarget.remove(k);
 
-            String state = sr.tracked ? "跟踪" : (ok ? "检测" : "扫描");
+        if (!seen.isEmpty()) {
+            lastOkTs = now;
+            tracking = true;
+            if (primary != null) {
+                currentIdx = primary.storeIdx;
+                if (currentIdx >= 0 && currentIdx < store.size()) setStoredCurrent(store.file(currentIdx));
+                int vw = overlayView == null ? 0 : overlayView.getWidth();
+                int vh = overlayView == null ? 0 : overlayView.getHeight();
+                float[] focusQuad = captureQuad(primary, vw, vh);
+                if (focusQuad != null) nudgeFocus(focusQuad, primary.result.inliers);
+            }
+            startRenderLoop();
+        } else {
+            handleNoDetections();
+        }
+
+        updateVideoGains();
+        updateHud(results, primary, seen.size(), now);
+    }
+
+    private boolean uiBorderOnly() {
+        return borderMode == SettingsActivity.BORDER_ONLY;
+    }
+
+    private void handleNoDetections() {
+        long now = SystemClock.elapsedRealtime();
+        // 若仍有保持中的 slot，不要清空
+        boolean anyHold = false;
+        java.util.ArrayList<Integer> toRemove = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<Integer, TargetSlot> e : slotsByTarget.entrySet()) {
+            TargetSlot slot = e.getValue();
+            if (slot == null) continue;
+            long age = now - slot.lastSeenMs;
+            if (age > VIDEO_HOLD_MS) {
+                stopSlotVideo(slot, true);
+                slot.resetPose();
+                VideoGlView gv = (multiVideoGlView == null) ? null : multiVideoGlView.view(slot.viewIndex);
+                if (gv != null) { gv.clearQuad(); gv.showVideo(false); }
+                toRemove.add(e.getKey());
+            } else {
+                anyHold = true;
+                if (age > HOLD_MS) hideSlotVideo(slot);
+            }
+        }
+        for (Integer k : toRemove) slotsByTarget.remove(k);
+        if (anyHold) {
+            tracking = true;
+            startRenderLoop();
+        } else {
+            clearTracked();
+        }
+    }
+
+    private TargetSlot ensureSlot(int storeIdx, long now) {
+        TargetSlot slot = slotsByTarget.get(storeIdx);
+        if (slot != null) return slot;
+        // 找空闲 viewIndex（最多 MAX_LIVE 个同时占用，留 1 个换乘位）
+        boolean[] used = new boolean[MAX_AR_TARGETS];
+        for (TargetSlot s : slotsByTarget.values()) {
+            if (s != null && s.viewIndex >= 0 && s.viewIndex < MAX_AR_TARGETS) used[s.viewIndex] = true;
+        }
+        int live = 0;
+        for (boolean b : used) if (b) live++;
+        int free = -1;
+        if (live < MultiVideoGlView.MAX_LIVE) {
+            for (int i = 0; i < MAX_AR_TARGETS; i++) { if (!used[i]) { free = i; break; } }
+        }
+        if (free < 0) {
+            // 69b26de8：回收已超出保持窗口的最旧槽位，避免扫过的目标永久占住视图。
+            int staleKey = -1;
+            long staleSeen = Long.MAX_VALUE;
+            for (java.util.Map.Entry<Integer, TargetSlot> e : slotsByTarget.entrySet()) {
+                TargetSlot s = e.getValue();
+                if (s == null) continue;
+                if (now - s.lastSeenMs <= VIDEO_HOLD_MS) continue;
+                if (s.lastSeenMs < staleSeen) { staleSeen = s.lastSeenMs; staleKey = e.getKey(); }
+            }
+            if (staleKey >= 0) {
+                TargetSlot expired = slotsByTarget.remove(staleKey);
+                if (expired != null) {
+                    stopSlotVideo(expired, true);
+                    expired.resetPose();
+                    VideoGlView gv = (multiVideoGlView == null) ? null : multiVideoGlView.view(expired.viewIndex);
+                    if (gv != null) { gv.clearQuad(); gv.showVideo(false); }
+                    free = expired.viewIndex;
+                }
+            }
+        }
+        if (free < 0) return null;
+        slot = new TargetSlot(free);
+        slot.storeIdx = storeIdx;
+        slotsByTarget.put(storeIdx, slot);
+        return slot;
+    }
+
+    private void updateHud(java.util.List<TracearScanner.ScanResult> results, TracearScanner.ScanResult primary,
+                           int hitCount, long now) {
+        if (now - lastHudTs <= 160) return;
+        lastHudTs = now;
+        int n = tracearScanner == null ? 0 : tracearScanner.markerCount();
+        if (!scanMode) {
+            refreshScanChip();
+        } else if (paused) {
+            statusText.setText("已暂停");
+            statusText.setTextColor(Color.parseColor("#FBBF24"));
+        } else if (tracearScanner != null && tracearScanner.isBuilding()) {
+            statusText.setText("目标加载 " + tracearScanner.buildDone()
+                    + "/" + tracearScanner.buildTotal());
+            statusText.setTextColor(Color.parseColor("#FBBF24"));
+        } else if (n == 0) {
+            statusText.setText("目标库为空 · 请先导入照片");
+            statusText.setTextColor(Color.parseColor("#99FFFFFF"));
+        } else if (hitCount > 0 && primary != null && primary.storeIdx >= 0 && primary.storeIdx < store.size()) {
+            String name = store.name(primary.storeIdx);
+            String extra = hitCount > 1 ? " 等" + hitCount + "个目标" : "";
+            statusText.setText("自动识别 · " + name + extra);
+            statusText.setTextColor(primary.quality >= 0.55f ? UiKit.OK
+                    : (primary.quality >= 0.3f ? UiKit.WARN : UiKit.BAD));
+        } else {
+            statusText.setText("扫描中 · 库内 " + n + " 个目标");
+            statusText.setTextColor(Color.parseColor("#99FFFFFF"));
+        }
+
+        TracearScanner.ScanResult sr = primary != null ? primary
+                : (results != null && !results.isEmpty() ? results.get(0) : null);
+        if (sr != null) {
+            String state = sr.tracked ? "跟踪" : (sr.result.ok ? "检测" : "扫描");
             metricText.setText(String.format(Locale.US,
-                    "命中 #%d · %s · 内点 %d/%d · 质量 %.2f\n"
+                    "命中 %d 个 · %s · 内点 %d/%d · 质量 %.2f\n"
                             + "本帧比 %d/%d · %.1f fps · 耗时 %d ms\n"
                             + "Rust %.1f ms · 位姿 z=%.2f · 帧 %dx%d · rot %d",
-                    hitIdx, state, inliers, sr.result.matches, sr.quality,
+                    hitCount, state, sr.result.inliers, sr.result.matches, sr.quality,
                     sr.scanned, sr.total, fps, sr.latencyMs,
                     sr.stats.nativeMs, sr.poseT[2], sr.frameW, sr.frameH, sr.rotation));
         }
     }
 
-    // ======================= 本地叠加视频 =======================
-    /** 命中目标后按需加载它的叠加视频：本地有完整文件直接播，否则边下边播 */
-    private void syncVideoFor(final int idx) {
+    // ======================= 本地叠加视频（多目标） =======================
+
+    private void startVideoIfNeeded(TargetSlot slot, int idx) {
         try {
-            syncVideoForInner(idx);
+            startVideoIfNeededInner(slot, idx);
         } catch (Throwable t) {
-            Log.w(TAG, "syncVideoFor failed", t);
-            videoMsg = "视频播放失败";
+            Log.w(TAG, "startVideoIfNeeded failed", t);
+            slot.videoMsg = "视频播放失败";
         }
     }
 
-    private void syncVideoForInner(final int idx) {
-        if (!foreground) return;      // 后台一律不起播
-        if (!scanMode) {              // 拍照模式：一律不起播，顺手把可能残留的播放停掉
-            stopVideo();
-            return;
-        }
-        if (borderMode == SettingsActivity.BORDER_ONLY) {
-            // 仅追踪框（调试）：不叠视频、也不画占位纹理，只留边框判断贴合度
-            applyBorderOnly();
-            return;
-        }
-        if (idx < 0 || idx >= store.size()) {
-            stopVideo();
-            return;
-        }
-        if (idx == videoIdx && !videoKey.isEmpty()) return;   // 已启动过，别每帧重复解析
-        if (idx == videoNoneIdx) return;      // 这条已经确认没有视频，不必每帧再探
+    private void startVideoIfNeededInner(TargetSlot slot, int idx) {
+        if (!foreground) return;
+        if (!scanMode) { stopSlotVideo(slot, true); return; }
+        if (uiBorderOnly()) { applyBorderOnlySlot(slot); return; }
+        if (idx < 0 || idx >= store.size()) { stopSlotVideo(slot, true); return; }
+        if (slot.videoNoneIdx == idx) return;   // 已确认没有视频，不必每帧再探
+        // 已在播同一目标且 key 非空：由 playVideo() / showSlotVideo() 处理
         String vf = store.videoFile(idx);
         if (vf != null) {
             File f = new File(vf);
             if (f.exists() && f.length() > 0) {
-                playVideo(idx, f);
+                playVideo(slot, idx, f);
                 return;
             }
         }
         // 离线版：没有云端视频，只有本地叠加视频
-        stopVideo();
-        videoNoneIdx = idx;
-        videoIdx = idx;
-        videoMsg = "该目标无叠加视频";
+        stopSlotVideo(slot, false);
+        slot.videoNoneIdx = idx;
+        slot.storeIdx = idx;
+        slot.videoMsg = "该目标无叠加视频";
     }
 
-    /** 播放失败：记录提示、进入冷却并恢复静态占位图，避免每帧重建解码器 */
-    private void onVideoError(final int idx, final String msg) {
-        videoRetryAt = System.currentTimeMillis() + 8000;
-        videoProgress = -1;
-        videoKey = "";
-        if (videoGlView != null) videoGlView.showVideo(false);
-        // 「显示追踪框」关闭时任何路径都不能把框放出来；仅追踪框模式只放框、不放占位视频。
-        boolean showBorder = borderMode != SettingsActivity.BORDER_OFF;
-        if (overlayView != null) overlayView.setBorderVisible(showBorder);
-        if (videoIdx != idx) return;
-        videoMsg = msg == null ? "视频播放失败" : msg;
-        videoIdx = -1;
-        if (overlayView != null) {
-            overlayView.setTexture(showBorder && borderMode != SettingsActivity.BORDER_ONLY
-                    ? placeholderTex : null);
+    private void showSlotVideo(TargetSlot slot) {
+        VideoOverlay ov = overlayFor(slot);
+        VideoGlView gv = viewFor(slot);
+        if (ov == null || gv == null) return;
+        if (slot.storeIdx >= 0 && ov.isPlaying()) {
+            gv.showVideo(true);
+            ov.setMuted(false);
         }
     }
 
-    /**
-     * 让叠加视频的亮度和实景对齐。
-     *
-     * <p>暗环境里相机会自己压暗预览，但叠加的视频是固定曝光的 SDR，看起来就"发亮"、
-     * 像贴了张亮纸。这里按分析帧的平均亮度算一个系数（只压不抬，避免亮环境过曝），
-     * 再做时间平滑，防止画面忽明忽暗。</p>
-     */
-    private void updateVideoGain() {
-        if (analyzer == null || videoGlView == null || !videoPlaying()) return;
-        float luma = analyzer.getSceneLuma();
-        if (luma <= 1f) return;
-        float target = 118f;                       // 参考亮度：正常室内
-        float raw = Math.max(0.35f, Math.min(1f, luma / target));
-        // 减光强度调整为原来的 1/3，别把叠加视频压得太黑。
-        float g = 1f - (1f - raw) / 3f;
-        sceneGain += (g - sceneGain) * 0.06f;
-        videoGlView.setBrightness(sceneGain);
+    private void hideSlotVideo(TargetSlot slot) {
+        VideoOverlay ov = overlayFor(slot);
+        VideoGlView gv = viewFor(slot);
+        if (gv != null) gv.showVideo(false);
+        if (ov != null) ov.setMuted(true);
     }
 
-    /** 视频确实在出帧（GL/直连都算），此时不画追踪框 */
+    private void stopSlotVideo(TargetSlot slot, boolean clearMsg) {
+        VideoOverlay ov = overlayFor(slot);
+        VideoGlView gv = viewFor(slot);
+        slot.videoProgress = -1;
+        slot.videoNoneIdx = -1;
+        slot.videoKey = "";
+        slot.videoStreaming = false;
+        slot.candidateFrames = 0;
+        slot.candidateIdx = -1;
+        if (clearMsg) slot.videoMsg = "";
+        if (gv != null) { gv.clearQuad(); gv.showVideo(false); }
+        if (ov != null && ov.isPlaying()) ov.stop();
+        slot.storeIdx = -1;
+    }
+
+    private void stopAllVideos() {
+        for (TargetSlot slot : slotsByTarget.values()) {
+            if (slot != null) stopSlotVideo(slot, true);
+        }
+        for (int i = 0; i < MAX_AR_TARGETS; i++) {
+            VideoGlView gv = (multiVideoGlView == null) ? null : multiVideoGlView.view(i);
+            if (gv != null) { gv.clearQuad(); gv.showVideo(false); }
+        }
+        if (overlayView != null) {
+            overlayView.setTexture(placeholderTex);
+            if (!scanMode) overlayView.clear();
+            else overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
+        }
+    }
+
+    private VideoOverlay overlayFor(TargetSlot slot) {
+        if (slot == null) return null;
+        int i = slot.viewIndex;
+        return (i >= 0 && i < videoOverlays.length) ? videoOverlays[i] : null;
+    }
+
+    private VideoGlView viewFor(TargetSlot slot) {
+        if (slot == null || multiVideoGlView == null) return null;
+        return multiVideoGlView.view(slot.viewIndex);
+    }
+
+    /** 播放失败：记录提示、进入冷却并恢复静态占位图，避免每帧重建解码器 */
+    private void onVideoError(TargetSlot slot, int idx, String msg) {
+        if (slot == null) return;
+        slot.videoRetryAt = System.currentTimeMillis() + 8000;
+        slot.videoProgress = -1;
+        slot.videoKey = "";
+        VideoGlView gv = viewFor(slot);
+        if (gv != null) gv.showVideo(false);
+        if (slot.storeIdx != idx) return;
+        slot.videoMsg = msg == null ? "视频播放失败" : msg;
+        slot.storeIdx = -1;
+    }
+
+    private void updateVideoGains() {
+        if (analyzer == null || multiVideoGlView == null) return;
+        float luma = analyzer.getSceneLuma();
+        if (luma <= 1f) return;
+        float target = 118f;
+        float raw = Math.max(0.35f, Math.min(1f, luma / target));
+        float g = 1f - (1f - raw) / 3f;
+        for (TargetSlot slot : slotsByTarget.values()) {
+            if (slot == null) continue;
+            VideoOverlay ov = overlayFor(slot);
+            VideoGlView gv = viewFor(slot);
+            if (ov == null || gv == null || !ov.isPlaying()) continue;
+            slot.sceneGain += (g - slot.sceneGain) * 0.06f;
+            gv.setBrightness(slot.sceneGain);
+        }
+    }
+
+    /** 旧单目标接口：是否有任意叠加视频在播（用于界面状态判断） */
     private boolean videoPlaying() {
-        return videoIdx >= 0 && videoOverlay != null && videoOverlay.isPlaying();
+        for (VideoOverlay ov : videoOverlays) {
+            if (ov != null && ov.isPlaying()) return true;
+        }
+        return false;
     }
 
     /** 读「显示追踪框」三态；老版本只有布尔开关，读到就迁移过来 */
@@ -2401,67 +2616,51 @@ public class MainActivity extends ComponentActivity {
 
     /**
      * 「仅追踪框」调试模式：停掉叠加视频、清掉占位纹理，画面里只剩相机预览和识别框。
-     * 每帧都会调用，未在播放时开销可忽略。
      */
     private void applyBorderOnly() {
         if (borderMode != SettingsActivity.BORDER_ONLY) return;
-        if (videoIdx != -1 || videoPlaying()) stopVideo();
+        for (TargetSlot slot : slotsByTarget.values()) applyBorderOnlySlot(slot);
         if (overlayView != null) overlayView.setTexture(null);
     }
 
-    private void playVideo(final int idx, final File f) {
-        if (!scanMode) return;          // 拍照模式不叠视频
+    private void applyBorderOnlySlot(TargetSlot slot) {
+        if (borderMode != SettingsActivity.BORDER_ONLY || slot == null) return;
+        VideoOverlay ov = overlayFor(slot);
+        if ((slot.storeIdx != -1) || (ov != null && ov.isPlaying())) stopSlotVideo(slot, false);
+        VideoGlView gv = viewFor(slot);
+        if (gv != null) gv.showVideo(false);
+    }
+
+    private void playVideo(TargetSlot slot, final int idx, final File f) {
+        if (!scanMode || slot == null) return;
         if (idx < 0 || idx >= store.size()) return;
-        if (System.currentTimeMillis() < videoRetryAt) return;
-        // 每帧都会走到这里：同一源只启动一次，播放/失败状态的判定不依赖 isPlaying 时序
+        if (System.currentTimeMillis() < slot.videoRetryAt) return;
         String key = "f:" + f.getAbsolutePath();
-        if (key.equals(videoKey)) return;
-        Trace.log("Main", "playVideo idx=" + idx + " file=" + f.getName() + " len=" + f.length());
-        videoStreaming = false;
-        videoKey = key;
-        videoNoneIdx = -1;
-        videoIdx = idx;
+        if (key.equals(slot.videoKey) && overlayFor(slot) != null && overlayFor(slot).isPlaying()) return;
+        Trace.log("Main", "playVideo slot=" + slot.viewIndex + " idx=" + idx + " file=" + f.getName() + " len=" + f.length());
+        slot.videoStreaming = false;
+        slot.videoKey = key;
+        slot.videoNoneIdx = -1;
+        slot.storeIdx = idx;
         VideoOverlay.Source src = VideoOverlay.Source.ofFile(f);
-        videoMsg = "";
-        videoProgress = -1;
+        slot.videoMsg = "";
+        slot.videoProgress = -1;
         overlayView.setTexture(null);
-        videoGlView.showVideo(true);
-        videoGlView.ensureEngine();
-        videoGlView.reset();
-        // 解码进度不是缓冲进度：不再拿它刷状态栏，否则循环播放会 0%→100% 无限刷
-        videoOverlay.play(this, src, msg -> onVideoError(idx, msg), null);
+        VideoGlView gv = viewFor(slot);
+        VideoOverlay ov = overlayFor(slot);
+        if (gv == null || ov == null) return;
+        gv.showVideo(true);
+        gv.ensureEngine();
+        gv.reset();
+        ov.setMuted(false);
+        ov.play(this, src, msg -> main.post(() -> onVideoError(slot, idx, msg)), null);
     }
 
     private void stopVideo() {
-        videoProgress = -1;
-        videoNoneIdx = -1;
-        videoKey = "";
-        videoStreaming = false;
-        // 直连模式不会自行重绘，离开目标时必须整层隐藏，否则最后一帧会一直挂在相机画面上
-        if (videoGlView != null) {
-            videoGlView.clearQuad();
-            videoGlView.showVideo(false);
-        }
-        if (overlayView != null) {
-            overlayView.setTexture(placeholderTex);
-            // 拍照模式下滑个残留的追踪框没有意义；扫描模式保留，交给 applyResult 收尾
-            if (!scanMode) overlayView.clear();
-            else overlayView.setBorderVisible(borderMode != SettingsActivity.BORDER_OFF);
-        }
-        if (videoIdx == -1 && !videoOverlay.isPlaying()) return;
-        videoOverlay.stop();
-        videoIdx = -1;
+        // 兼容旧调用点：停掉所有叠加视频
+        stopAllVideos();
     }
 
-    /**
-     * 扫描模式的「对焦看门狗」：没认出目标时把钉住的对焦区域松开，让相机重新走一遍对焦行程。
-     *
-     * <p>{@link #nudgeFocus()} 会把 AF 区域钉在目标框上（为了拉开距离时优先往目标对焦），
-     * 但目标一旦因为"拉远了、糊了"而认不出来，就没有任何东西再去更新对焦——镜头会一直停在
-     * 上一段距离上，越看越糊，越糊越认不出，锁死在那儿。这里在连续 0.9s 没有命中时
-     * {@code cancelFocusAndMetering()}：AF 区域被清掉后相机会回到默认的连续对焦，
-     * 自己重新扫一遍对焦范围，通常一两秒内就能把拉远后的画面拉回清晰。</p>
-     */
     private void focusWatchdog(long now) {
         if (!scanMode || cameraControl == null) return;
         if (now - lastOkTs < 900) return;                 // 有目标的时候交给 nudgeFocus
@@ -2597,14 +2796,8 @@ public class MainActivity extends ComponentActivity {
         paused = true;                       // 录制时冻结追踪框，成片只拍环境
         // 录像期间关闭目标识别：不做特征扫描，清掉目标叠加层/取景框，状态栏让给时间
         if (analyzer != null) analyzer.setPaused(true);
-        stopVideo();
-        overlayView.clear();
-        videoGlView.clearQuad();
-        renderPose.reset();
-        lastPoseQuad = null;
-        tracking = false;
+        clearTracked();
         currentIdx = -1;
-        missFrames = 0;
         setStoredCurrent("");
         if (viewfinder != null) viewfinder.setVisibility(View.GONE);
         if (metricRow != null) metricRow.setVisibility(View.GONE);
@@ -3555,9 +3748,15 @@ public class MainActivity extends ComponentActivity {
         // 1. 停掉远端解析线程，避免退后台后还在拉全库
         // offline: no video lookup executor
         // 2. 先停渲染/播放，避免销毁过程中还有解码回调打到已释放的 Surface
-        videoOverlay.stop();
-        videoOverlay.shutdown();
-        if (videoGlView != null) videoGlView.shutdown();
+        for (VideoOverlay ov : videoOverlays) {
+            if (ov != null) { ov.stop(); ov.shutdown(); }
+        }
+        if (multiVideoGlView != null) {
+            for (int i = 0; i < MAX_AR_TARGETS; i++) {
+                VideoGlView gv = multiVideoGlView.view(i);
+                if (gv != null) gv.shutdown();
+            }
+        }
         main.removeCallbacks(hideZoom);
         stopRenderLoop();
 

@@ -476,6 +476,7 @@ public class PhotoLibraryActivity extends ComponentActivity {
                 }
             }
             final int okN = ok, failN = fail, videoN = withVideo;
+            if (okN > 0) TracearScanner.prebuildMissingAsync(store);
             main.post(() -> {
                 importing = false;
                 if (okN == 0) {
@@ -559,6 +560,7 @@ public class PhotoLibraryActivity extends ComponentActivity {
     }
 
     private void finishImport(final boolean ok, final String error, final boolean withVideo) {
+        if (ok) TracearScanner.prebuildMissingAsync(store);
         main.post(() -> {
             importing = false;
             if (!ok) {
