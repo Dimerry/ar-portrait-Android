@@ -322,12 +322,8 @@ public class VideoOverlay {
             if ((effectiveRot == 90 || effectiveRot == 270) && fh > fw && fw > 0) {
                 effectiveRot = 0;
             }
-            // 兜底：无旋转元数据但横向编码（常见 iPhone 动态照片内嵌视频）。
-            // 仅对典型手机比例生效，降低误转真正横屏视频的风险。
-            if (effectiveRot == 0 && fw > fh && fw > 0) {
-                float ar = (float) fw / (float) fh;
-                if (ar >= 1.2f && ar <= 2.5f) effectiveRot = 90;
-            }
+            // 不对“无旋转元数据的横屏视频”做强制旋转：用户导入的普通横屏视频本身就是横屏。
+            // （iPhone 动态照片若缺少旋转元数据，应在导入阶段修正，而不是播放时猜测。）
             final int rot = effectiveRot;
             final int vfw = fw, vfh = fh;
             Trace.log("VideoGl", "track " + fw + "x" + fh + " rot=" + rotation
