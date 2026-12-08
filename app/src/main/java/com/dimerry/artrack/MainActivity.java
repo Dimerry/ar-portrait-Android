@@ -991,26 +991,17 @@ public class MainActivity extends ComponentActivity {
         int vw = viewFrame.getWidth() - viewFrame.getPaddingLeft() - viewFrame.getPaddingRight();
         int vh = viewFrame.getHeight() - viewFrame.getPaddingTop() - viewFrame.getPaddingBottom();
         if (vw <= 0 || vh <= 0) return;
-        // 扫描模式：全面屏铺满，无圆角/无黑边；拍照模式按成片比例居中。
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) previewBox.getLayoutParams();
-        if (lp == null) return;
-        if (scanMode) {
-            if (lp.width == ViewGroup.LayoutParams.MATCH_PARENT
-                    && lp.height == ViewGroup.LayoutParams.MATCH_PARENT) return;
-            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-            lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
-            lp.gravity = Gravity.CENTER;
-            previewBox.setLayoutParams(lp);
-            return;
-        }
         // 预览不跟手机姿态转（见 syncCaptureRotation），所以盒子始终用竖屏比例，
         // 这样盒内看到的就是分析帧/预览的真实取景范围
-        float r = captureRatio.widthOverHeight(false);
+        // 扫描模式固定 3:4 竖屏框（与分析/叠加坐标系一致）；去圆角由 updateModeChrome 处理。
+        float r = scanMode ? (3f / 4f) : captureRatio.widthOverHeight(false);
         float w = vw, h = w / r;
         if (h > vh) {
             h = vh;
             w = h * r;
         }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) previewBox.getLayoutParams();
+        if (lp == null) return;
         int W = Math.round(w), H = Math.round(h);
         if (lp.width == W && lp.height == H) return;
         lp.width = W;
@@ -1032,12 +1023,9 @@ public class MainActivity extends ComponentActivity {
             headBarUi.setLayoutParams(hlp);
         }
         int bottom = consolePx > 0 ? consolePx : insetBottom + dpH(190);
-        // 扫描模式全面屏：取景器铺满；拍照模式保留顶栏/控制台留位。
-        if (scanMode) {
-            viewFrame.setPadding(0, 0, 0, 0);
-        } else {
-            viewFrame.setPadding(0, insetTop + dpH(56), 0, bottom);
-        }
+        // 扫描模式与拍照模式共用同一套内边距：3:4 取景框才能落在同一个位置
+        // （控制台虽然收起，但仍按它的高度留位，否则盒子会整体下移）
+        viewFrame.setPadding(0, insetTop + dpH(56), 0, bottom);
         if (metricRow != null && metricRow.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams mlp = (FrameLayout.LayoutParams) metricRow.getLayoutParams();
             if (mlp.topMargin != insetTop + dpH(58)) {
