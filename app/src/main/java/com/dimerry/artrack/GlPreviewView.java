@@ -80,7 +80,8 @@ public class GlPreviewView extends GLSurfaceView implements Preview.SurfaceProvi
                 warmupFrames = 2;        // 从"变换到位、可以画"这一刻起，再稳两帧
                 rotationDeg = info.getRotationDegrees();
                 mirroring = info.getMirroring();
-                crop = new Rect(info.getCropRect());
+                // 用完整缓冲区（不用 CameraX cropRect）：保证预览与分析帧/叠加映射同一区域。
+                crop = new Rect(0, 0, res.getWidth(), res.getHeight());
                 Trace.log("PreviewGL", "transform rot=" + rotationDeg + " mirror=" + mirroring
                         + " crop=" + crop + " buf=" + bufferSize.getWidth() + "x" + bufferSize.getHeight());
             }
