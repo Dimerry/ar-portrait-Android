@@ -4,7 +4,7 @@
 
 这是 `ar-portrait-Android` 的 **离线版**（`offline` 分支）。识别、跟踪、叠加、照片库、目标库都在手机本地完成，**不依赖 ar-portrait 服务端，不需要账号，不需要云端同步**；核心 AR 功能可离线使用。应用内「检查更新」走 GitHub Releases，仅在主动检查/下载更新时需要网络。
 
-> **1.3.1 是离线版当前发布。** `offline` 分支此后仅做有限维护（兼容性与严重问题修复，不保证持续功能更新）。需要与 ar-portrait 服务端配合的云端相册/家庭/打印等功能，请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)；`ar-portrait-Android` 主线 `main` 1.3.0 已是最后一个版本。
+> **1.3.1 是离线版当前发布。** `offline` 分支此后仅做有限维护（兼容性与严重问题修复，不保证持续功能更新）。需要与 ar-portrait 服务端配合的云端相册/家庭/打印等功能，请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)；`ar-portrait-Android` 主线（已归档为 `archive/main`）1.3.0 已是最后一个版本。
 
 ---
 
@@ -240,7 +240,7 @@ bash tools/test-tracear-host.sh
 - 离线版 **1.3.1**（versionCode 84，`offline` 分支，有限维护）。
 - 包名 `com.dimerry.artrack.offline`，应用名「AR相片离线版」。
 - ABI：`arm64-v8a` / `armeabi-v7a`。
-- 主线 `main` 1.3.0 已收尾；后续配合 ar-portrait 服务端请使用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
+- 主线（`archive/main`）1.3.0 已收尾；后续配合 ar-portrait 服务端请使用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
 
 ## 开源项目与参考
 
