@@ -106,6 +106,8 @@ public class MainActivity extends ComponentActivity {
      * 看起来就是卡住。改成 260ms——只够跨过一两帧的抖动，真跟丢了立刻收掉。
      */
     private static final long HOLD_MS = 260;
+    /** 低于这个跟踪质量不当作有效锁定（背景误锁时 quality 通常 <0.35） */
+    private static final float MIN_TRACK_QUALITY = 0.35f;
     private static final long ZOOM_BADGE_MS = 1400;
 
     // ---- 视图 ----
@@ -2351,12 +2353,18 @@ public class MainActivity extends ComponentActivity {
             // Detected 帧只建槽/更新位姿；视频起播与续显只在 Tracked 帧进行，
             // 避免检测帧的 H 噪声把显示拽跳（Photon 523c7c26）。
             if (sr.tracked) {
-                slot.lastTrackedMs = now;
                 if (slot.candidateIdx == sr.storeIdx) slot.candidateFrames++;
                 else { slot.candidateIdx = sr.storeIdx; slot.candidateFrames = 1; }
                 if (slot.candidateFrames == 2) {
                     try { ScanHistory.touch(getApplicationContext(), store.remoteId(sr.storeIdx)); } catch (Throwable ignore) {}
                 }
+            }
+            // 只有「稳定跟踪 + 质量够高」才允许视频继续显示。目标移出后追踪器偶尔会
+            // 在背景杂物上硬锁（survival 还在、NCC 勉强过线），这时 quality 明显偏低；
+            // 继续把它当有效锁就会让叠加视频一直挂在那儿。
+            boolean strongTrack = sr.tracked && sr.quality >= MIN_TRACK_QUALITY;
+            if (strongTrack) {
+                slot.lastTrackedMs = now;
                 if (!uiBorderOnly()) {
                     if (slot.candidateFrames >= 2) startVideoIfNeeded(slot, sr.storeIdx);
                     showSlotVideo(slot);
@@ -2364,8 +2372,7 @@ public class MainActivity extends ComponentActivity {
                     applyBorderOnlySlot(slot);
                 }
             } else {
-                // 只检测到、没锁定：不再续显视频。目标移出后模板偶尔还能在背景上
-                // 误检出这个目标，之前这里无条件 showSlotVideo 就会让叠加视频一直残留。
+                // 只检测到、没锁定，或锁定质量太差：不再续显视频。
                 if (!uiBorderOnly()) {
                     long sinceTracked = now - slot.lastTrackedMs;
                     if (sinceTracked > VIDEO_HOLD_MS) {
@@ -2448,6 +2455,8 @@ public class MainActivity extends ComponentActivity {
             startRenderLoop();
         } else {
             clearTracked();
+            // 这一帧起已经没有目标了：状态栏别继续挂着上一个目标的名字/质量
+            updateHud(java.util.Collections.emptyList(), null, 0, now);
         }
     }
 

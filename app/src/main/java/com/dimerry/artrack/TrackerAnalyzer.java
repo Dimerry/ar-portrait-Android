@@ -63,12 +63,14 @@ public class TrackerAnalyzer implements ImageAnalysis.Analyzer {
             int rotation = image.getImageInfo().getRotationDegrees();
             long poseMs = SystemClock.elapsedRealtime();
             List<TracearScanner.ScanResult> results = scanner.scan(image, rotation, tsMs);
-            if (results == null || results.isEmpty()) return;
+            // 空结果也必须交付：上层靠「这一帧什么都没找到」来隐藏叠加视频、清理槽位。
+            // 之前这里直接 return，目标移出取景器后上层永远收不到“丢失”，视频就一直挂着。
+            if (results == null) results = java.util.Collections.emptyList();
             for (TracearScanner.ScanResult sr : results) {
                 sr.poseMs = poseMs;
                 sr.latencyMs = System.currentTimeMillis() - t0;
             }
-            if (frameCount++ % 60 == 0) {
+            if (frameCount++ % 60 == 0 && !results.isEmpty()) {
                 TracearScanner.ScanResult sr = results.get(0);
                 int hits = 0;
                 for (TracearScanner.ScanResult r : results) {
