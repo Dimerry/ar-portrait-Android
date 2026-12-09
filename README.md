@@ -4,7 +4,7 @@
 
 这是 `ar-portrait-Android` 的 **离线版**（`offline` 分支）。识别、跟踪、叠加、照片库、目标库都在手机本地完成，**不依赖 ar-portrait 服务端，不需要账号，不需要云端同步**；核心 AR 功能可离线使用。应用内「检查更新」走 GitHub Releases，仅在主动检查/下载更新时需要网络。
 
-> **1.3.0 是离线版当前发布。** `offline` 分支此后仅做有限维护（兼容性与严重问题修复，不保证持续功能更新）。需要与 ar-portrait 服务端配合的云端相册/家庭/打印等功能，请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)；`ar-portrait-Android` 主线 `main` 1.3.0 已是最后一个版本。
+> **1.3.1 是离线版当前发布。** `offline` 分支此后仅做有限维护（兼容性与严重问题修复，不保证持续功能更新）。需要与 ar-portrait 服务端配合的云端相册/家庭/打印等功能，请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)；`ar-portrait-Android` 主线 `main` 1.3.0 已是最后一个版本。
 
 ---
 
@@ -144,14 +144,14 @@ bash tools/test-tracear-host.sh
 
 ### 从 GitHub Releases 下载
 
-1. 打开 [Releases](https://github.com/Dimerry/ar-portrait-Android/releases/latest)，下载最新的 `ar-portrait-offline-<版本>.apk`（当前 `ar-portrait-offline-1.3.0.apk`）。
+1. 打开 [Releases](https://github.com/Dimerry/ar-portrait-Android/releases/latest)，下载最新的 `ar-portrait-offline-<版本>.apk`（当前 `ar-portrait-offline-1.3.1.apk`）。
 2. 在手机上允许「安装未知应用」，完成安装。
 3. 首次启动授予相机权限；需要录像/动态照片时再授予麦克风权限。
 
 ### 其他安装方式
 
 - 本地构建：`bash tools/build-apk.sh` 产出 `ar-portrait-offline-<versionName>.apk`。
-- ADB：`adb install -r ar-portrait-offline-1.3.0.apk`。
+- ADB：`adb install -r ar-portrait-offline-1.3.1.apk`。
 
 ### 使用流程
 
@@ -213,15 +213,23 @@ bash tools/test-tracear-host.sh
 
 ## 已知问题
 
-> 1.3.0 是离线版当前发布，后续仅做有限维护。以下限制不再修复；需要与 ar-portrait 服务端配合的完整客户端请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
+> 1.3.1 是离线版当前发布，后续仅做有限维护。以下限制不再修复；需要与 ar-portrait 服务端配合的完整客户端请改用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
 
 - **静止场景偶发视频闪烁**：目标静止时叠加视频偶尔闪一下，根因尚未定位。
 - **远距离 / 小目标**：目标只占画面宽 12%~15% 时锁定率明显下降，弱光、强运动模糊下更容易丢锁。
 - **动态照片**：依赖设备编码器与系统相册兼容性，部分机型可能无法识别。
 
+## 更新记录
+
+### 1.3.1
+
+- 视频方向改为「以配对照片为参照的内容匹配」：iPhone 动态照片、荣耀横版动态照片/横版视频不再被错误旋转 90°；配错素材时按照片方向硬约束，不会乱转。
+- 扫描模式适配挖孔屏：全屏预览可以画进挖孔区域，不再留顶部黑边。
+- 目标移出取景器后叠加视频立即隐藏（空分析结果也会交付给 UI），不再残留播放；另加跟踪质量门限，避免背景误锁把视频钉在屏幕上。
+
 ## 版本
 
-- 离线版 **1.3.0**（versionCode 70，`offline` 分支，有限维护）。
+- 离线版 **1.3.1**（versionCode 84，`offline` 分支，有限维护）。
 - 包名 `com.dimerry.artrack.offline`，应用名「AR相片离线版」。
 - ABI：`arm64-v8a` / `armeabi-v7a`。
 - 主线 `main` 1.3.0 已收尾；后续配合 ar-portrait 服务端请使用 [PhotonCamera-ar-portrait](https://github.com/Dimerry/PhotonCamera-ar-portrait)。
