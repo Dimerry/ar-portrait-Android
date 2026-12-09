@@ -30,7 +30,7 @@ import java.util.List;
 public final class VideoRotation {
 
     private static final String TAG = "VideoRotation";
-    private static final String SUFFIX = ".rot";
+    private static final String SUFFIX = ".rotv2";
     private static final int GRID = 64;
     private static final int SAMPLE_LONG_SIDE = 128;
     private static final int[] ANGLES = {0, 90, 180, 270};
@@ -38,6 +38,9 @@ public final class VideoRotation {
     private static final float MIN_SCORE = 0.30f;
     /** 最优与次优角度至少要拉开的差距，避免镜像/对称场景误判 */
     private static final float MIN_MARGIN = 0.05f;
+    /** 高分判定：真实动态照片的匹配分数通常在 0.6 以上 */
+    private static final float STRONG_SCORE = 0.45f;
+    private static final float STRONG_MARGIN = 0.10f;
 
     private VideoRotation() {
     }
@@ -186,6 +189,7 @@ public final class VideoRotation {
         } catch (Throwable ignore) {
         }
         if (pb == null) return meta;
+        int pw = pb.getWidth(), ph = pb.getHeight();
         float[] ref = gray64(pb);
         pb.recycle();
         if (!hasContrast(ref)) return meta;
@@ -193,9 +197,20 @@ public final class VideoRotation {
         List<Bitmap> frames = sampleFrames(video);
         if (frames.isEmpty()) return meta;
 
+        int[] coded = videoSize(video);
+        boolean haveAspect = coded != null && coded[0] > 0 && coded[1] > 0
+                && coded[0] != coded[1] && pw > 0 && ph > 0 && pw != ph;
+        boolean targetLandscape = pw > ph;
+
         float best = -2f, second = -3f;
         int bestDeg = meta;
         for (int deg : ANGLES) {
+            // 照片方向是硬约束：横版照片配横版视频，只允许 0/180，绝不能转成竖版；
+            // 只有「照片竖版 + 横帧视频」才允许 90/270，避免配错素材时靠相似度乱转。
+            if (haveAspect) {
+                boolean candLandscape = (coded[0] > coded[1]) ^ (deg == 90 || deg == 270);
+                if (candLandscape != targetLandscape) continue;
+            }
             float s = -2f;
             for (Bitmap frame : frames) {
                 s = Math.max(s, score(ref, frame, deg));
@@ -211,12 +226,12 @@ public final class VideoRotation {
         for (Bitmap frame : frames) frame.recycle();
 
         int chosen;
-        if (best >= MIN_SCORE && best - second >= MIN_MARGIN) {
+        if (best >= STRONG_SCORE && best - second >= STRONG_MARGIN) {
             chosen = bestDeg;
-        } else if (best >= 0.25f && best - second >= 0.02f) {
+        } else if (best >= MIN_SCORE && best - second >= MIN_MARGIN && bestDeg != 180) {
             chosen = bestDeg;
         } else {
-            // 匹配不可信：按「照片竖版 + 视频横帧」做最后兜底，否则保持不转
+            // 匹配不可信：按照片/视频方向兜底（横版照片+横版视频永远不转）
             chosen = guessFromAspect(photo, video);
         }
         Log.i(TAG, "detect " + photo.getName() + " -> meta=" + meta + " best=" + bestDeg
@@ -236,7 +251,9 @@ public final class VideoRotation {
             int[] vs = videoSize(video);
             if (vs == null || vs[0] <= 0 || vs[1] <= 0) return 0;
             boolean videoLandscape = vs[0] > vs[1];
-            return photoPortrait && videoLandscape ? 90 : 0;
+            boolean targetLandscape = !photoPortrait;
+            // 帧方向和照片方向一致就不转；不一致时转 90°（正反方向无从判断，取 90）
+            return videoLandscape == targetLandscape ? 0 : 90;
         } catch (Throwable t) {
             return 0;
         }
