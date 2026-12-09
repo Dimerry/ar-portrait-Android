@@ -31,6 +31,8 @@ import java.io.File;
 public class VideoPlayerActivity extends ComponentActivity {
 
     public static final String EXTRA_PATH = "path";
+    /** 配对照片是否为竖版；用于无旋转元数据的横向编码视频（iPhone 动态照片）兜底转正 */
+    public static final String EXTRA_PHOTO_PORTRAIT = "photo_portrait";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout root;
@@ -44,6 +46,7 @@ public class VideoPlayerActivity extends ComponentActivity {
     private boolean userPaused = false;
     private boolean resumeOnReturn = false;
     private String path;
+    private boolean photoPortrait = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -52,6 +55,8 @@ public class VideoPlayerActivity extends ComponentActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         path = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_PATH);
+        photoPortrait = getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_PHOTO_PORTRAIT, false);
         Trace.log("Player", "activity open " + path);
         if (path == null || path.isEmpty() || !new File(path).isFile()
                 || new File(path).length() <= 0) {
@@ -218,9 +223,9 @@ public class VideoPlayerActivity extends ComponentActivity {
         }
         // 兜底：无旋转元数据但视频是横向编码（常见 iPhone 动态照片内嵌 MOV/MP4：
         // 传感器横向存储、无 rotation tag；服务端会按主图方向手动转正）。
-        // 仅对本应用视频目录下的文件生效，避免误转真正的横屏视频。
-        if (rot == 0 && videoW > videoH && videoW > 0 && path != null
-                && path.contains("/videos/")) {
+        // 只有配对照片是竖版时才转：横版照片配横版视频（含荣耀横版动态照片，
+        // 内嵌视频 4:3 横帧且无 rotation tag）必须原样横屏显示，不能再转 90°。
+        if (rot == 0 && videoW > videoH && videoW > 0 && photoPortrait) {
             rot = 90;
         }
         videoRotation = rot;
