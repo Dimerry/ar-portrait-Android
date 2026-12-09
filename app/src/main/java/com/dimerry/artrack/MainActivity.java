@@ -20,6 +20,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
+import android.view.WindowManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -219,6 +220,8 @@ public class MainActivity extends ComponentActivity {
         final TracearPose pose = new TracearPose();
         int storeIdx = -1;
         long lastSeenMs = 0;
+        /** 最近一次「稳定跟踪」的时刻；只有 Detected 的帧不算，用来收掉残留视频 */
+        long lastTrackedMs = 0;
         float lastQuality = 1f;
         float aspect = 0f;
         float sceneGain = 1f;
@@ -347,6 +350,13 @@ public class MainActivity extends ComponentActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        // 全面屏扫描：允许内容画进挖孔/刘海区域，否则隐藏状态栏后顶部会留一条黑边
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams attr = getWindow().getAttributes();
+            attr.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(attr);
+        }
         getWindow().setStatusBarColor(Color.TRANSPARENT);
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         hideStatusBar();
@@ -2341,6 +2351,7 @@ public class MainActivity extends ComponentActivity {
             // Detected 帧只建槽/更新位姿；视频起播与续显只在 Tracked 帧进行，
             // 避免检测帧的 H 噪声把显示拽跳（Photon 523c7c26）。
             if (sr.tracked) {
+                slot.lastTrackedMs = now;
                 if (slot.candidateIdx == sr.storeIdx) slot.candidateFrames++;
                 else { slot.candidateIdx = sr.storeIdx; slot.candidateFrames = 1; }
                 if (slot.candidateFrames == 2) {
@@ -2353,8 +2364,16 @@ public class MainActivity extends ComponentActivity {
                     applyBorderOnlySlot(slot);
                 }
             } else {
-                // 还没稳定跟踪：保持已有视频状态，不重新触发起播。
-                if (!uiBorderOnly()) showSlotVideo(slot);
+                // 只检测到、没锁定：不再续显视频。目标移出后模板偶尔还能在背景上
+                // 误检出这个目标，之前这里无条件 showSlotVideo 就会让叠加视频一直残留。
+                if (!uiBorderOnly()) {
+                    long sinceTracked = now - slot.lastTrackedMs;
+                    if (sinceTracked > VIDEO_HOLD_MS) {
+                        stopSlotVideo(slot, true);
+                    } else if (sinceTracked > HOLD_MS) {
+                        hideSlotVideo(slot);
+                    }
+                }
             }
             if (primary == null || sr.quality > primary.quality) primary = sr;
         }
@@ -2470,6 +2489,7 @@ public class MainActivity extends ComponentActivity {
         if (free < 0) return null;
         slot = new TargetSlot(free);
         slot.storeIdx = storeIdx;
+        slot.lastTrackedMs = now;
         slotsByTarget.put(storeIdx, slot);
         return slot;
     }
