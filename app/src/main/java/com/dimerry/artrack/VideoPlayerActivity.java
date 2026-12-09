@@ -31,8 +31,8 @@ import java.io.File;
 public class VideoPlayerActivity extends ComponentActivity {
 
     public static final String EXTRA_PATH = "path";
-    /** 配对照片是否为竖版；用于无旋转元数据的横向编码视频（iPhone 动态照片）兜底转正 */
-    public static final String EXTRA_PHOTO_PORTRAIT = "photo_portrait";
+    /** 配对照片路径：用于对视频做内容方向匹配（可选） */
+    public static final String EXTRA_PHOTO_PATH = "photo_path";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout root;
@@ -46,7 +46,9 @@ public class VideoPlayerActivity extends ComponentActivity {
     private boolean userPaused = false;
     private boolean resumeOnReturn = false;
     private String path;
-    private boolean photoPortrait = false;
+    private String photoPath;
+    /** 后台算出的最终方向；-1 表示还没算好，先用元数据顶着 */
+    private volatile int decidedRot = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -55,8 +57,7 @@ public class VideoPlayerActivity extends ComponentActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         path = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_PATH);
-        photoPortrait = getIntent() != null
-                && getIntent().getBooleanExtra(EXTRA_PHOTO_PORTRAIT, false);
+        photoPath = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_PHOTO_PATH);
         Trace.log("Player", "activity open " + path);
         if (path == null || path.isEmpty() || !new File(path).isFile()
                 || new File(path).length() <= 0) {
@@ -64,6 +65,27 @@ public class VideoPlayerActivity extends ComponentActivity {
             finish();
             return;
         }
+
+        final File videoFile = new File(path);
+        final String pairPhoto = photoPath;
+        new Thread(() -> {
+            int d = VideoRotation.cached(videoFile);
+            if (d < 0) {
+                if (pairPhoto != null && !pairPhoto.isEmpty()) {
+                    d = VideoRotation.ensure(new File(pairPhoto), videoFile);
+                } else {
+                    d = VideoRotation.metadata(videoFile);
+                }
+            }
+            final int angle = d;
+            main.post(() -> {
+                decidedRot = angle;
+                if (prepared) {
+                    readRotation();
+                    applyTransform();
+                }
+            });
+        }, "video-rot").start();
 
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -211,58 +233,36 @@ public class VideoPlayerActivity extends ComponentActivity {
         texture.setRotation(videoRotation);
     }
 
-    /** 读取视频旋转元数据；与 VideoOverlay 同一条 HONOR 兼容保护。 */
+    /**
+     * 方向以「配对照片内容匹配」结果为准（VideoRotation，缓存在视频旁的 .rot）；
+     * 后台还没算完时先用元数据顶着，算好后会重设一次。
+     */
     private void readRotation() {
-        int rot = readRotationMeta();
-        if (rot < 0) rot += 360;
-        rot = rot % 360;
-        // 部分机型（如 HONOR）会把视频帧直接编码成竖屏，却仍带 rot=90，
-        // 再转一次就会“顺时针多转 90°”。帧本身已经是竖屏时忽略旋转元数据。
-        if ((rot == 90 || rot == 270) && videoH > videoW && videoW > 0) {
-            rot = 0;
+        int abs;
+        if (decidedRot >= 0) {
+            abs = decidedRot;
+        } else if (path != null) {
+            abs = VideoRotation.metadata(new File(path));
+        } else {
+            abs = 0;
         }
-        // 兜底：无旋转元数据但视频是横向编码（常见 iPhone 动态照片内嵌 MOV/MP4：
-        // 传感器横向存储、无 rotation tag；服务端会按主图方向手动转正）。
-        // 只有配对照片是竖版时才转：横版照片配横版视频（含荣耀横版动态照片，
-        // 内嵌视频 4:3 横帧且无 rotation tag）必须原样横屏显示，不能再转 90°。
-        if (rot == 0 && videoW > videoH && videoW > 0 && photoPortrait) {
-            rot = 90;
-        }
-        videoRotation = rot;
-    }
+        abs = ((abs % 360) + 360) % 360;
 
-    private int readRotationMeta() {
-        // 1) MediaMetadataRetriever
-        MediaMetadataRetriever r = new MediaMetadataRetriever();
-        try {
-            r.setDataSource(path);
-            String v = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
-            if (v != null) {
-                int rot = ((int) Float.parseFloat(v.trim())) % 360;
-                if (rot != 0) return rot;
-            }
-        } catch (Throwable ignore) {
-        } finally {
-            try { r.release(); } catch (Throwable ignore) { }
-        }
-        // 2) MediaExtractor track format（部分 MOV/Live Photo 只在轨道里带旋转）
-        android.media.MediaExtractor ex = new android.media.MediaExtractor();
-        try {
-            ex.setDataSource(path);
-            for (int i = 0; i < ex.getTrackCount(); i++) {
-                android.media.MediaFormat fmt = ex.getTrackFormat(i);
-                String mime = fmt.getString(android.media.MediaFormat.KEY_MIME);
-                if (mime != null && mime.startsWith("video/")
-                        && fmt.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
-                    int rot = fmt.getInteger(android.media.MediaFormat.KEY_ROTATION);
-                    if (rot != 0) return rot;
+        // MediaPlayer 可能已经按容器元数据把画面转正（并交换上报宽高），
+        // 这时只需要补「绝对方向 - 已应用方向」的差值，避免二次旋转。
+        int applied = 0;
+        if (path != null && (abs == 90 || abs == 270)) {
+            File f = new File(path);
+            int raw = VideoRotation.rawRotation(f);
+            if ((raw == 90 || raw == 270) && videoW > 0 && videoH > 0) {
+                int[] coded = VideoRotation.videoSize(f);
+                if (coded != null && coded[0] > 0 && coded[1] > 0
+                        && (coded[0] > coded[1]) != (videoW > videoH)) {
+                    applied = raw;
                 }
             }
-        } catch (Throwable ignore) {
-        } finally {
-            try { ex.release(); } catch (Throwable ignore) { }
         }
-        return 0;
+        videoRotation = ((abs - applied) % 360 + 360) % 360;
     }
 
     private void toggle() {

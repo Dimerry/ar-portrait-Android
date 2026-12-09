@@ -20,8 +20,8 @@ android {
         applicationId "com.dimerry.artrack.offline"
         minSdk 24
         targetSdk 34
-        versionCode 77
-        versionName "1.3.1-exp7"
+        versionCode 79
+        versionName "1.3.1-exp9"
 
         def updateFeed = project.findProperty('AR_UPDATE_FEED_URL')
         if (!updateFeed) updateFeed = 'https://api.github.com/repos/Dimerry/ar-portrait-Android/releases/latest'

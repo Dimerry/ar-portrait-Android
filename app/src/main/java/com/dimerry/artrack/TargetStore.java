@@ -407,6 +407,15 @@ public class TargetStore {
         return items.get(idx).videoFile;
     }
 
+    /** 按叠加视频的绝对路径反查配对照片文件；找不到返回 null */
+    public synchronized File photoForVideo(String videoPath) {
+        if (videoPath == null || videoPath.isEmpty()) return null;
+        for (Item it : items) {
+            if (videoPath.equals(it.videoFile)) return new File(dir, it.file);
+        }
+        return null;
+    }
+
     public synchronized int indexOfRemote(String remoteId) {
         if (remoteId == null) return -1;
         for (int i = 0; i < items.size(); i++) {

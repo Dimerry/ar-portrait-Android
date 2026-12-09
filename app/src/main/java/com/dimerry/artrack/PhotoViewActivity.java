@@ -272,6 +272,14 @@ public class PhotoViewActivity extends ComponentActivity {
             }
             if (tmp != null) tmp.delete();
             final File saved = dst;
+            if (saved != null) {
+                // 换视频后重算显示方向（内容匹配），结果缓存在视频旁的 .rot
+                try {
+                    File pf = store.fileFor(idx);
+                    if (pf != null) VideoRotation.ensure(pf, saved);
+                } catch (Throwable ignore) {
+                }
+            }
             main.post(() -> {
                 attaching = false;
                 if (saved == null) {
@@ -307,21 +315,11 @@ public class PhotoViewActivity extends ComponentActivity {
         }
         Intent i = new Intent(this, VideoPlayerActivity.class);
         i.putExtra(VideoPlayerActivity.EXTRA_PATH, videoPath);
-        i.putExtra(VideoPlayerActivity.EXTRA_PHOTO_PORTRAIT, isPhotoPortrait());
-        startActivity(i);
-    }
-
-    /** 目标照片是否为竖版：目标图入库时已按 EXIF 旋正，直接看宽高即可 */
-    private boolean isPhotoPortrait() {
-        try {
-            Bitmap bmp = ImageKit.decodeSampledOriented(new File(store.file(idx)), 8);
-            if (bmp == null) return false;
-            boolean portrait = bmp.getHeight() > bmp.getWidth();
-            bmp.recycle();
-            return portrait;
-        } catch (Throwable t) {
-            return false;
+        File photo = store.fileFor(idx);
+        if (photo != null) {
+            i.putExtra(VideoPlayerActivity.EXTRA_PHOTO_PATH, photo.getAbsolutePath());
         }
+        startActivity(i);
     }
 
     private String displayName() {

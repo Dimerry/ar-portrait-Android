@@ -454,6 +454,13 @@ public class PhotoLibraryActivity extends ComponentActivity {
                 String name = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
                         .format(new Date(nameTime));
                 File saved = persistVideo(prep.video, stamp + i);
+                if (saved != null) {
+                    // 导入时就算好显示方向（照片内容匹配），扫描/播放直接用缓存
+                    try {
+                        VideoRotation.ensure(prep.image != null ? prep.image : img, saved);
+                    } catch (Throwable ignore) {
+                    }
+                }
                 int added = store.add(bmp, name, null, saved == null ? null : saved.getAbsolutePath());
                 bmp.recycle();
                 prep.cleanup();
@@ -529,6 +536,12 @@ public class PhotoLibraryActivity extends ComponentActivity {
             String name = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
                     .format(new Date(nameTime));
             File saved = persistVideo(prep.video, stamp);
+            if (saved != null) {
+                try {
+                    VideoRotation.ensure(prep.image != null ? prep.image : img, saved);
+                } catch (Throwable ignore) {
+                }
+            }
             int added = store.add(bmp, name, null, saved == null ? null : saved.getAbsolutePath());
             bmp.recycle();
             prep.cleanup();

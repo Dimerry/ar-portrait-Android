@@ -167,7 +167,9 @@ public class VideoOverlay {
         startAudio(ctx, src, gen);
 
         final CacheDataSource ds = ownStream;
-        worker = new Thread(() -> decodeLoop(src, ds, onError, onProgress, gen), "video-decode");
+        final Context appCtx = ctx.getApplicationContext();
+        worker = new Thread(() -> decodeLoop(appCtx, src, ds, onError, onProgress, gen),
+                "video-decode");
         worker.start();
     }
 
@@ -244,7 +246,8 @@ public class VideoOverlay {
 
     // ---------------- 视频解码（直接输出到 Surface） ----------------
 
-    private void decodeLoop(final Source src, final CacheDataSource ownStream,
+    private void decodeLoop(final Context appCtx, final Source src,
+                            final CacheDataSource ownStream,
                             final ErrorSink onError, final ProgressSink onProgress, final int gen) {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec c = null;
@@ -322,8 +325,12 @@ public class VideoOverlay {
             if ((effectiveRot == 90 || effectiveRot == 270) && fh > fw && fw > 0) {
                 effectiveRot = 0;
             }
-            // 不对“无旋转元数据的横屏视频”做强制旋转：用户导入的普通横屏视频本身就是横屏。
-            // （iPhone 动态照片若缺少旋转元数据，应在导入阶段修正，而不是播放时猜测。）
+            // 与播放器共用同一套判定：优先用配对照片做内容匹配（结果缓存在视频旁的 .rot），
+            // 只有找不到照片/匹配不可信时才用上面的元数据。
+            if (src.local != null) {
+                int decided = VideoRotation.ensureForVideo(appCtx, src.local);
+                if (decided >= 0) effectiveRot = decided;
+            }
             final int rot = effectiveRot;
             final int vfw = fw, vfh = fh;
             Trace.log("VideoGl", "track " + fw + "x" + fh + " rot=" + rotation
