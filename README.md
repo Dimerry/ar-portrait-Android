@@ -11,9 +11,10 @@
 ## 分支与归档
 
 - **`offline`（默认分支）**：纯本地离线版，1.3.1 起继续做有限维护与发布。
-- **`main`**：主线 1.3.0 的收尾版本，已冻结、不再合并；归档标签 `archive-main-1.3.0-20261209`。
-- **`experimental`**：主线实验分支，2026-12-06 起冻结；归档标签 `archive-experimental-20261209`。
-- 两个归档标签在 GitHub 上可直接下载对应源码 zip/tar；它们不会合并进 `offline`，也不再更新。
+- **`archive/main`**（原 `main`）：主线 1.3.0 的收尾版本，已冻结、不再合并；归档标签 `archive-main-1.3.0-20261209`。
+- **`archive/experimental`**（原 `experimental`）：主线实验分支，2026-12-06 起冻结；归档标签 `archive-experimental-20261209`。
+- 两个归档分支都已开启分支保护：禁止直接 push、force push 和删除，只能通过 PR 合并；标签在 GitHub 上可直接下载对应源码 zip/tar。
+- 归档分支不会合并进 `offline`，也不再更新。
 
 ## 离线版特点
 
